@@ -1,12 +1,12 @@
 /**
- * 身体 · 手环数据（个人二改）
- * 截荣耀运动健康的图丢进来 / 手动记几个数 → 最近 14 天一眼看完 → 打开「让他知道」，聊天里他心里有数
+ * 身体 · 手环数据（个人二改，适配小米手环 11 / 小米运动健康 & 其他手环）
+ * 截图识别 / 小米运动健康导出 CSV 导入 / 手动记 → 最近 14 天一眼看完 → 打开「让他知道」，聊天里他心里有数
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useOS } from '../context/OSContext';
 import type { CharacterProfile } from '../types';
 import {
-  loadBody, BODY_EVENT, upsertBodyDay, deleteBodyDay, isBodyInjectOn, setBodyInjectOn, readHealthShot, fileToDataUrl,
+  loadBody, BODY_EVENT, upsertBodyDay, deleteBodyDay, isBodyInjectOn, setBodyInjectOn, readHealthShot, fileToDataUrl, importHealthExportText,
   dateKey, shiftDate, fmtDur, describeDay, noahGlance, sendGlanceToChat, type BodyDay,
 } from '../utils/bodyLog';
 
@@ -90,6 +90,7 @@ const BodyApp: React.FC = () => {
   const [glance, setGlance] = useState('');
   const [picked, setPicked] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const csvRef = useRef<HTMLInputElement>(null);
   const char: CharacterProfile | undefined = (characters || []).find((c: CharacterProfile) => c.id === activeCharacterId) || characters?.[0];
   const userName = userProfile?.name || '我';
   const today = dateKey();
@@ -123,6 +124,21 @@ const BodyApp: React.FC = () => {
     if (fileRef.current) fileRef.current.value = '';
     if (ok) addToast?.(`读好了 ${ok} 张${errs.length ? `，${errs.length} 张没读出来` : ''}`, 'success');
     else addToast?.(errs[0] || '没读出来', 'error');
+  };
+
+  const onCsvFile = async (file?: File) => {
+    if (!file) return;
+    setBusy('正在导入手环数据…');
+    try {
+      const text = await file.text();
+      const count = importHealthExportText(text);
+      addToast?.(`已导入 ${count} 天的小米运动健康数据`, 'success');
+    } catch (e: any) {
+      addToast?.(e?.message || '导入失败', 'error');
+    } finally {
+      setBusy('');
+      if (csvRef.current) csvRef.current.value = '';
+    }
   };
 
   const doGlance = async () => {
@@ -168,12 +184,14 @@ const BodyApp: React.FC = () => {
           </div>
           {t?.feel && <div className="text-[12px] mt-2" style={{ color: C.muted }}>「{t.feel}」</div>}
           <div className="flex gap-2 mt-3">
-            <button onClick={() => fileRef.current?.click()} className="flex-[3] py-2.5 rounded-xl text-sm font-medium text-white" style={{ background: C.step }}>截图识别</button>
-            <button onClick={() => setEdit(today)} className="flex-[2] py-2.5 rounded-xl text-sm" style={{ background: '#eef1ed', color: C.ink }}>手动记</button>
+            <button onClick={() => fileRef.current?.click()} className="flex-[2] py-2.5 rounded-xl text-sm font-medium text-white" style={{ background: C.step }}>截图识别</button>
+            <button onClick={() => csvRef.current?.click()} className="flex-[2] py-2.5 rounded-xl text-sm" style={{ background: '#e8ecf6', color: C.sleep }}>导 CSV</button>
+            <button onClick={() => setEdit(today)} className="flex-[1.5] py-2.5 rounded-xl text-sm" style={{ background: '#eef1ed', color: C.ink }}>手动记</button>
           </div>
           <input ref={fileRef} type="file" accept="image/*" multiple className="hidden" onChange={e => onFiles(e.target.files)} />
+          <input ref={csvRef} type="file" accept=".csv,.json,text/csv,application/json" className="hidden" onChange={e => onCsvFile(e.target.files?.[0])} />
           <div className="text-[10.5px] mt-2 leading-relaxed" style={{ color: C.muted }}>
-            在荣耀运动健康里截「睡眠」「步数」「心率」那几页，一次可以选好几张。睡眠记在醒来那天。图只拿去识别，不存。
+            适配小米手环 11（小米运动健康）与荣耀等手环：可直接截「睡眠 / 步数 / 心率 / 压力」识别，或在小米运动健康「我的 → 设置 → 账号与安全」导出个人数据后点「导 CSV」批量导入（零 token）。
           </div>
         </div>
 

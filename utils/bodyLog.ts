@@ -1,8 +1,9 @@
 /**
- * 身体 · 手环数据（个人二改）
- * 荣耀运动健康没有给网页用的接口，所以数据靠两条路进来：
- *  1. 截图识别：在荣耀运动健康里截「睡眠」「步数」「心率」页，丢进来让识图模型读成数字
- *  2. 手动记：几个数字自己填
+ * 身体 · 手环数据（个人二改，适配小米手环 11 / 小米运动健康 & 其他手环）
+ * 数据可以通过三条路进来：
+ *  1. 截图识别：在小米运动健康（或荣耀等）里截「睡眠」「步数」「心率」「压力」页，丢进来让识图模型读成数字
+ *  2. 导出文件导入：直接导入小米运动健康导出的 CSV / JSON 文件（批量导入历史数据、零 token）
+ *  3. 手动记：几个数字自己填
  * 数据只存本机（localStorage + 镜像 + 二改备份）。打开「让他知道」时，最近两天的数据会以一小段背景带进聊天，
  * 规则写死：他知道就行，不念数据、不当健康顾问、不说教。
  */
@@ -132,7 +133,7 @@ ${lines.join('\n')}
 
 /* ───────── 截图识别 ───────── */
 
-const SHOT_PROMPT = `这是一张或几张手机运动健康 App（多半是荣耀运动健康）的截图。把截图里能直接看到的数据读出来，只输出一个 JSON 对象，不要任何解释。
+const SHOT_PROMPT = `这是一张或几张手机运动健康 App（例如小米运动健康 / 小米手环 11、荣耀运动健康等）的截图。把截图里能直接看到的数据读出来，只输出一个 JSON 对象，不要任何解释。
 字段（看不到的就不要写这个字段，绝不猜）：
 {"date":"YYYY-MM-DD（截图上显示的日期；只写了「今天」就不写）","steps":步数,"sleepMin":总睡眠分钟,"deepMin":深睡分钟,"bedtime":"入睡时间 HH:MM","wake":"醒来时间 HH:MM","restingHr":静息心率,"avgHr":平均心率,"maxHr":最高心率,"stress":压力平均值,"spo2":血氧百分比,"calories":活动热量千卡,"exerciseMin":运动或中高强度分钟}
 换算：「7小时32分」= 452；睡眠记录跨夜时日期按醒来那天。数字只要数字，不带单位。`;
@@ -203,6 +204,189 @@ export async function fileToDataUrl(file: File, maxSide = 1600): Promise<string>
     c.getContext('2d')!.drawImage(img, 0, 0, c.width, c.height);
     return c.toDataURL('image/jpeg', 0.85);
   } catch { return raw; }
+}
+
+/* ───────── 小米运动健康 CSV / 通用表格 / JSON 导入 ───────── */
+
+/** 解析单行 RFC4180 CSV（支持引号内包含逗号和双引号转义） */
+function parseCsvRow(line: string): string[] {
+  const cols: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') { cur += '"'; i++; }
+      else inQuotes = !inQuotes;
+    } else if (ch === ',' && !inQuotes) {
+      cols.push(cur.trim()); cur = '';
+    } else cur += ch;
+  }
+  cols.push(cur.trim());
+  return cols;
+}
+
+const parseTimeToDateKey = (raw: unknown): string | undefined => {
+  if (raw === null || raw === undefined || raw === '') return undefined;
+  const s = String(raw).trim();
+  // Unix 秒或毫秒时间戳
+  if (/^\d{10,13}$/.test(s)) {
+    const ms = s.length === 10 ? Number(s) * 1000 : Number(s);
+    if (Number.isFinite(ms)) return dateKey(ms);
+  }
+  const m = s.match(/(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
+  if (m) return `${m[1]}-${pad2(+m[2])}-${pad2(+m[3])}`;
+  return undefined;
+};
+
+const secOrMinToMin = (v: unknown, looksLikeSeconds = false): number | undefined => {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  if (looksLikeSeconds || n > 1200) return Math.round(n / 60);
+  return Math.round(n);
+};
+
+const unixToHhmm = (v: unknown): string | undefined => {
+  const s = String(v ?? '').trim();
+  if (/^\d{10,13}$/.test(s)) {
+    const ms = s.length === 10 ? Number(s) * 1000 : Number(s);
+    const d = new Date(ms);
+    if (Number.isFinite(d.getTime())) return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  }
+  return hhmm(s);
+};
+
+/** 解析小米运动健康 CSV（hlth_center_fitness_data / hlth_center_aggregated_fitness_data）或通用 CSV / JSON */
+export function parseHealthExportText(rawText: string): { imported: Record<string, Partial<BodyDay>>; count: number } {
+  const text = String(rawText || '').replace(/^\uFEFF/, '').trim();
+  if (!text) throw new Error('文件内容是空的');
+  const today = dateKey();
+  const bucket: Record<string, Partial<BodyDay>> = {};
+  const merge = (date: string | undefined, patch: Partial<BodyDay>) => {
+    if (!date || date > today) return;
+    const clean = normalizeShot({ date, ...patch });
+    delete clean.date;
+    if (!Object.values(clean).some(v => v !== undefined)) return;
+    const prev = bucket[date] || {};
+    const next: Partial<BodyDay> = { ...prev };
+    for (const [k, v] of Object.entries(clean)) {
+      if (v === undefined) continue;
+      if (k === 'steps' || k === 'calories' || k === 'exerciseMin') {
+        (next as any)[k] = Math.max(Number((prev as any)[k] || 0), Number(v));
+      } else {
+        (next as any)[k] = v;
+      }
+    }
+    bucket[date] = next;
+  };
+
+  // JSON 文件
+  if (text.startsWith('{') || text.startsWith('[')) {
+    const data = JSON.parse(text);
+    const list = Array.isArray(data) ? data : (data.data && typeof data.data === 'object' ? Object.values(data.data) : [data]);
+    for (const row of list) {
+      if (!row || typeof row !== 'object') continue;
+      merge(parseTimeToDateKey((row as any).date || (row as any).time), row as Partial<BodyDay>);
+    }
+    return { imported: bucket, count: Object.keys(bucket).length };
+  }
+
+  // CSV 文件
+  const lines = text.split(/\r?\n/).filter(l => l.trim());
+  if (lines.length < 2) throw new Error('CSV 里没有足够的数据行');
+  const header = parseCsvRow(lines[0]).map(h => h.toLowerCase());
+  const idx = (names: string[]) => header.findIndex(h => names.some(n => h === n || h.includes(n)));
+
+  const keyIdx = idx(['key']);
+  const timeIdx = idx(['time', 'date', '日期', '时间']);
+  const valIdx = idx(['value']);
+
+  // 格式 A：小米运动健康官方导出（Uid,Sid,[Tag,]Key,Time,Value）
+  if (keyIdx >= 0 && timeIdx >= 0 && valIdx >= 0) {
+    for (let i = 1; i < lines.length; i++) {
+      const cols = parseCsvRow(lines[i]);
+      const k = String(cols[keyIdx] || '').toLowerCase();
+      const rawTime = cols[timeIdx];
+      const rawVal = cols[valIdx] || '';
+      let parsed: any = null;
+      if (rawVal.trim().startsWith('{')) {
+        try { parsed = JSON.parse(rawVal); } catch { parsed = null; }
+      }
+      const dKey = parseTimeToDateKey(parsed?.wake_up_time || parsed?.bedtime_end || parsed?.date || rawTime);
+      if (!dKey) continue;
+
+      if (k.includes('step')) {
+        const st = parsed?.steps ?? parsed?.total_steps ?? parsed?.value ?? rawVal;
+        merge(dKey, { steps: num(st) });
+      } else if (k.includes('sleep')) {
+        const total = parsed?.duration ?? parsed?.total_duration ?? parsed?.sleep_duration ?? parsed?.value;
+        const deep = parsed?.sleep_deep_duration ?? parsed?.deep_duration ?? parsed?.deep;
+        const bed = parsed?.bedtime ?? parsed?.sleep_bedtime ?? parsed?.start_time;
+        const wake = parsed?.wake_up_time ?? parsed?.wake_time ?? parsed?.end_time;
+        merge(dKey, {
+          sleepMin: secOrMinToMin(total, k.includes('sec')),
+          deepMin: secOrMinToMin(deep, k.includes('sec')),
+          bedtime: unixToHhmm(bed),
+          wake: unixToHhmm(wake),
+        });
+      } else if (k.includes('resting') || k === 'rhr' || k.includes('rest_hr')) {
+        merge(dKey, { restingHr: num(parsed?.bpm ?? parsed?.avg_rhr ?? parsed?.value ?? rawVal) });
+      } else if (k.includes('heart_rate') || k.includes('hr')) {
+        merge(dKey, {
+          restingHr: num(parsed?.min_hr ?? parsed?.resting_hr),
+          avgHr: num(parsed?.avg_hr ?? parsed?.avg ?? parsed?.bpm ?? (parsed ? undefined : rawVal)),
+          maxHr: num(parsed?.max_hr ?? parsed?.max),
+        });
+      } else if (k.includes('stress')) {
+        merge(dKey, { stress: num(parsed?.avg_stress ?? parsed?.stress ?? parsed?.value ?? rawVal) });
+      } else if (k.includes('spo2') || k.includes('oxygen')) {
+        merge(dKey, { spo2: num(parsed?.avg_spo2 ?? parsed?.spo2 ?? parsed?.value ?? rawVal) });
+      } else if (k.includes('cal')) {
+        merge(dKey, { calories: num(parsed?.calories ?? parsed?.active_calories ?? parsed?.value ?? rawVal) });
+      }
+    }
+    return { imported: bucket, count: Object.keys(bucket).length };
+  }
+
+  // 格式 B：通用中英文表格 CSV
+  const stepI = idx(['steps', 'step', '步数']);
+  const sleepI = idx(['sleepmin', 'sleep', '睡眠']);
+  const deepI = idx(['deepmin', 'deep', '深睡']);
+  const bedI = idx(['bedtime', '入睡']);
+  const wakeI = idx(['wake', '醒来', '起床']);
+  const rhrI = idx(['restinghr', 'rhr', '静息心率', '心率']);
+  const stressI = idx(['stress', '压力']);
+  const spo2I = idx(['spo2', '血氧']);
+  const calI = idx(['calories', 'kcal', '热量', '卡路里']);
+  if (timeIdx < 0) throw new Error('没找到日期列（time / date / 日期），请确认是运动健康导出的 CSV');
+
+  for (let i = 1; i < lines.length; i++) {
+    const cols = parseCsvRow(lines[i]);
+    const dKey = parseTimeToDateKey(cols[timeIdx]);
+    if (!dKey) continue;
+    merge(dKey, {
+      steps: stepI >= 0 ? num(cols[stepI]) : undefined,
+      sleepMin: sleepI >= 0 ? secOrMinToMin(cols[sleepI]) : undefined,
+      deepMin: deepI >= 0 ? secOrMinToMin(cols[deepI]) : undefined,
+      bedtime: bedI >= 0 ? hhmm(cols[bedI]) : undefined,
+      wake: wakeI >= 0 ? hhmm(cols[wakeI]) : undefined,
+      restingHr: rhrI >= 0 ? num(cols[rhrI]) : undefined,
+      stress: stressI >= 0 ? num(cols[stressI]) : undefined,
+      spo2: spo2I >= 0 ? num(cols[spo2I]) : undefined,
+      calories: calI >= 0 ? num(cols[calI]) : undefined,
+    });
+  }
+  return { imported: bucket, count: Object.keys(bucket).length };
+}
+
+/** 将解析好的数据批量合并到本机身体记录里，返回写入的天数 */
+export function importHealthExportText(rawText: string): number {
+  const { imported, count } = parseHealthExportText(rawText);
+  if (!count) throw new Error('文件里没有读出可用的步数 / 睡眠 / 心率记录');
+  for (const [date, patch] of Object.entries(imported)) {
+    upsertBodyDay(date, patch);
+  }
+  return count;
 }
 
 /* ───────── 他看一眼 ───────── */
