@@ -1207,6 +1207,9 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           // 二改：热榜是后台顺手拉的（他逛网、聊天里的新闻），拉不到会自己回落，不该弹红框；
           // 公司网络 / 没 VPN 时常年超时，看小说时 15 秒一个红框很烦。
           if (/^https:\/\/news\.orz\.ai\//.test(urlStr)) return originalFetch(...args);
+          // 二改：GitHub 备份代理在梯子/CF 抖动时偶尔 30s 超时，后台检查失败不该弹全屏红框；
+          // 手动点备份如果真失败，备份页自己会显示错误提示。
+          if (/^https:\/\/[^/]+\/github\?/.test(urlStr)) return originalFetch(...args);
           const fetchStartedAt = Date.now();
           // 失败诊断要按发起时刻去 Resource Timing 里认领本次那条记录，而 entry.startTime 跟
           // performance.now() 同一条时间轴、跟 Date.now() 不是——两者不能混用，详见
