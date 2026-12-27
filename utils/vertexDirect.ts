@@ -28,7 +28,156 @@ export interface VertexServiceAccount {
 export interface VertexStore {
   sa: VertexServiceAccount;
   location: string;
+  /** 遇到 HTTP 429 时是否自动切到备用区域重试（默认开启） */
+  regionFallbackEnabled?: boolean;
+  /** 备用区域列表（按顺序尝试，默认 ['us', 'eu']） */
+  fallbackLocations?: string[];
 }
+
+/* ───────── 区域主机名与模型支持表 ───────── */
+
+const MULTI_REGIONS = ['global', 'us', 'eu'];
+const US_REGIONS = ['us-west1', 'us-west4', 'us-central1', 'us-east1', 'us-east4', 'us-east5', 'us-south1'];
+const EU_REGIONS = ['europe-west1', 'europe-west4', 'europe-north1', 'europe-central2', 'europe-west8', 'europe-west9'];
+
+const MODEL_LOCATIONS: Record<string, string[]> = {
+  'gemini-4-neon': MULTI_REGIONS,
+  'gemini-4-carbon': MULTI_REGIONS,
+  'gemini-4-hydrogen': MULTI_REGIONS,
+  'gemini-4-argon': [...MULTI_REGIONS, 'europe-west2', 'asia-southeast1'],
+  'gemini-3.8-flash': [...MULTI_REGIONS, 'northamerica-northeast1', 'asia-northeast1'],
+  'gemini-3.7-flash': MULTI_REGIONS,
+  'gemini-3.6-flash': MULTI_REGIONS,
+  'gemini-3.5-flash-lite': [...MULTI_REGIONS, 'asia-south1'],
+  'gemini-3.1-flash-lite': MULTI_REGIONS,
+  'gemini-3.5-flash': [
+    ...MULTI_REGIONS,
+    'northamerica-northeast1',
+    'europe-west2',
+    'europe-west3',
+    'asia-south1',
+    'asia-southeast1',
+    'asia-northeast1',
+    'australia-southeast1',
+  ],
+  'gemini-3.1-pro-preview': ['global'],
+  'gemini-3-flash-preview': ['global'],
+  'gemini-2.5-pro': [...MULTI_REGIONS, ...US_REGIONS, ...EU_REGIONS, 'europe-southwest1', 'northamerica-northeast1', 'asia-northeast1'],
+  'gemini-2.5-flash-lite': [...MULTI_REGIONS, ...US_REGIONS, ...EU_REGIONS, 'europe-southwest1'],
+  'gemini-2.5-flash': [
+    ...MULTI_REGIONS,
+    ...US_REGIONS,
+    ...EU_REGIONS,
+    'europe-southwest1',
+    'northamerica-northeast1',
+    'southamerica-east1',
+    'europe-west2',
+    'europe-west3',
+    'asia-south1',
+    'asia-southeast1',
+    'asia-northeast1',
+    'australia-southeast1',
+    'asia-northeast3',
+  ],
+};
+
+export const DEFAULT_FALLBACK_LOCATIONS = ['us', 'eu'];
+
+export const isMultiRegionLocation = (location: string): boolean => location === 'us' || location === 'eu';
+
+export const vertexHostForLocation = (location: string): string => {
+  const loc = (location || 'global').trim().toLowerCase();
+  if (loc === 'global') return 'aiplatform.googleapis.com';
+  if (isMultiRegionLocation(loc)) return `aiplatform.${loc}.rep.googleapis.com`;
+  return `${loc}-aiplatform.googleapis.com`;
+};
+
+export const supportedVertexLocations = (model: string): string[] | undefined => {
+  const id = String(model || '').replace(/^(?:google\/|publishers\/google\/models\/)/, '').split('@')[0];
+  return Object.prototype.hasOwnProperty.call(MODEL_LOCATIONS, id) ? MODEL_LOCATIONS[id] : undefined;
+};
+
+/** 替换 Vertex OpenAI 兼容 URL 里的区域和域名 */
+export const rewriteVertexUrlLocation = (rawUrl: string, nextLocation: string): string => {
+  const u = new URL(rawUrl);
+  u.hostname = vertexHostForLocation(nextLocation);
+  u.pathname = u.pathname.replace(/\/locations\/[^/]+\//, `/locations/${encodeURIComponent(nextLocation)}/`);
+  return u.toString();
+};
+
+const extractLocationFromVertexUrl = (rawUrl: string): string => {
+  try {
+    const m = new URL(rawUrl).pathname.match(/\/locations\/([^/]+)\//);
+    return m ? decodeURIComponent(m[1]) : 'global';
+  } catch {
+    return 'global';
+  }
+};
+
+/** 解析 Retry-After 头（支持秒数和 HTTP 日期），最低 1s，上限 15s */
+export const parseRetryAfterMs = (header: string | null | undefined, fallbackMs = 1500): number => {
+  const raw = String(header || '').trim();
+  if (!raw) return Math.max(1000, Math.min(15000, fallbackMs));
+  const secs = Number(raw);
+  if (Number.isFinite(secs) && secs >= 0) {
+    return Math.max(1000, Math.min(15000, Math.round(secs * 1000)));
+  }
+  const dateMs = Date.parse(raw);
+  if (Number.isFinite(dateMs)) {
+    return Math.max(1000, Math.min(15000, dateMs - Date.now()));
+  }
+  return Math.max(1000, Math.min(15000, fallbackMs));
+};
+
+/** 计算本次请求的候选区域顺序（首选 + 备用，自动过滤不支持该模型的区域） */
+export const buildVertexLocationPlan = (
+  primaryLocation: string,
+  model: string,
+  store?: Pick<VertexStore, 'regionFallbackEnabled' | 'fallbackLocations'> | null,
+): string[] => {
+  const primary = (primaryLocation || 'global').trim();
+  if (store?.regionFallbackEnabled === false) return [primary];
+  const configured = Array.isArray(store?.fallbackLocations) && store!.fallbackLocations.length > 0
+    ? store!.fallbackLocations
+    : DEFAULT_FALLBACK_LOCATIONS;
+  const allowed = supportedVertexLocations(model);
+  const plan: string[] = [primary];
+  for (const loc of configured) {
+    const clean = String(loc || '').trim();
+    if (!clean || plan.includes(clean)) continue;
+    if (allowed && !allowed.includes(clean)) continue;
+    plan.push(clean);
+  }
+  // 如果当前是 gemini-4-argon 且用户选了默认 ['us', 'eu']，再补上官方支持的 asia-southeast1 作末位救生圈
+  if (allowed?.includes('asia-southeast1') && !store?.fallbackLocations?.length && !plan.includes('asia-southeast1')) {
+    plan.push('asia-southeast1');
+  }
+  return plan;
+};
+
+const sleepWithAbort = (ms: number, signal?: AbortSignal | null): Promise<void> =>
+  new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(new DOMException('Aborted', 'AbortError')); return; }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+
+const cloneResponseWithHeaders = (res: Response, extra: Record<string, string>): Response => {
+  if (res.status === 204 || res.status === 205 || res.status === 304) return res;
+  const headers = new Headers(res.headers);
+  // fetch() 已自动解压响应体，重建 Response 时去掉旧的压缩/长度头避免 WebView 二次解码报错
+  headers.delete('content-encoding');
+  headers.delete('content-length');
+  for (const [k, v] of Object.entries(extra)) headers.set(k, v);
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+};
 
 export const loadVertexStore = (): VertexStore | null => {
   try {
@@ -57,12 +206,17 @@ export const parseServiceAccount = (text: string): VertexServiceAccount => {
 };
 
 export const isVertexUrl = (url: string): boolean => {
-  try { return /(^|\.)aiplatform\.googleapis\.com$/i.test(new URL(url).hostname); } catch { return false; }
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host === 'aiplatform.googleapis.com'
+      || host.endsWith('-aiplatform.googleapis.com')
+      || /^aiplatform\.[a-z0-9-]+\.rep\.googleapis\.com$/.test(host);
+  } catch { return false; }
 };
 
 export const vertexBaseUrl = (project: string, location: string): string => {
   const loc = (location || 'global').trim();
-  const host = loc === 'global' ? 'aiplatform.googleapis.com' : `${loc}-aiplatform.googleapis.com`;
+  const host = vertexHostForLocation(loc);
   return `https://${host}/v1/projects/${encodeURIComponent(project)}/locations/${encodeURIComponent(loc)}/endpoints/openapi`;
 };
 
@@ -199,14 +353,18 @@ export async function fetchVertex(resource: RequestInfo | URL, init: RequestInit
   const headers = new Headers(init?.headers || (resource instanceof Request ? resource.headers : undefined));
   headers.set('Authorization', `Bearer ${token}`);
   let body = init?.body;
+  let modelName = '';
   if (method === 'POST' && typeof body === 'string') {
     try {
       const j = JSON.parse(body);
       let changed = false;
       // Vertex 的 OpenAI 端点要求带发布方前缀：gemini-2.5-pro → google/gemini-2.5-pro
-      if (typeof j?.model === 'string' && !j.model.includes('/')) {
-        j.model = `google/${j.model}`;
-        changed = true;
+      if (typeof j?.model === 'string') {
+        if (!j.model.includes('/')) {
+          j.model = `google/${j.model}`;
+          changed = true;
+        }
+        modelName = j.model;
       }
       // Gemini 的工具参数只认 OpenAPI 子集：去掉不认识的字段、空参数对象，不然整个 tools 被拒，
       // 只能退回「正文写工具调用」的兼容模式
@@ -225,6 +383,43 @@ export async function fetchVertex(resource: RequestInfo | URL, init: RequestInit
       if (changed) body = JSON.stringify(j);
     } catch { /* 非 JSON 原样发 */ }
   }
-  const target = resource instanceof Request ? resource.url : resource;
-  return transport(target, { ...init, method, headers, body });
+  const targetUrl = typeof resource === 'string' ? resource : resource instanceof URL ? resource.href : resource.url;
+  const isChatCall = method === 'POST' && /\/chat\/completions\/?$/.test(new URL(targetUrl).pathname);
+  if (!isChatCall) {
+    return transport(targetUrl, { ...init, method, headers, body });
+  }
+
+  // 429 自动换区：借鉴 vertex-streaming-anti-truncation 的思路，遇到 429 还没开始生成时，
+  // 按 Retry-After（至少 1s）等待后自动切到备用区域重发（如 global → us → eu → asia-southeast1）。
+  const store = loadVertexStore();
+  const primaryLoc = extractLocationFromVertexUrl(targetUrl);
+  const plan = buildVertexLocationPlan(primaryLoc, modelName, store);
+  const tried: string[] = [];
+
+  for (let i = 0; i < plan.length; i++) {
+    const loc = plan[i];
+    tried.push(loc);
+    const attemptUrl = loc === primaryLoc ? targetUrl : rewriteVertexUrlLocation(targetUrl, loc);
+    const res = await transport(attemptUrl, { ...init, method, headers, body });
+    if (res.status !== 429) {
+      if (i > 0) console.info(`[vertex] 429 换区成功：${tried.slice(0, -1).join(' → ')} 改走 ${loc}`);
+      return cloneResponseWithHeaders(res, {
+        'x-sully-vertex-location': loc,
+        ...(i > 0 ? { 'x-sully-vertex-failover-from': tried.slice(0, -1).join(',') } : {}),
+      });
+    }
+    const isLast = i >= plan.length - 1;
+    if (isLast || init?.signal?.aborted) {
+      return cloneResponseWithHeaders(res, {
+        'x-sully-vertex-location': loc,
+        'x-sully-vertex-tried': tried.join(','),
+        ...(plan.length > 1 ? { 'x-sully-vertex-exhausted': '1' } : {}),
+      });
+    }
+    const delay = parseRetryAfterMs(res.headers.get('retry-after'), i === 0 ? 1200 : 2000);
+    console.warn(`[vertex] 429 on ${loc}, switching to ${plan[i + 1]} after ${delay}ms`);
+    try { await res.body?.cancel(); } catch { /* ignore */ }
+    await sleepWithAbort(delay, init?.signal);
+  }
+  return transport(targetUrl, { ...init, method, headers, body });
 }

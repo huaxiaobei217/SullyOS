@@ -8,7 +8,8 @@ import {
   getVertexAccessToken, VERTEX_PLACEHOLDER_KEY, rememberVertexModel, loadExtraModels, pullVertexModels,
 } from '../../utils/vertexDirect';
 
-const LOCATIONS = ['global', 'us-central1', 'us-east5', 'europe-west1', 'asia-northeast1', 'asia-southeast1'];
+const LOCATIONS = ['global', 'us', 'eu', 'europe-west2', 'asia-southeast1', 'us-central1', 'us-east5', 'europe-west1', 'asia-northeast1'];
+const FALLBACK_OPTIONS = ['', 'us', 'eu', 'global', 'asia-southeast1', 'europe-west2', 'us-central1', 'europe-west1', 'asia-northeast1'];
 
 const VertexDirectPanel: React.FC<{
   onApply: (patch: { baseUrl: string; apiKey: string; model: string }) => void;
@@ -16,6 +17,9 @@ const VertexDirectPanel: React.FC<{
   const [open, setOpen] = useState(false);
   const [store, setStore] = useState(() => loadVertexStore());
   const [location, setLocation] = useState(store?.location || 'global');
+  const [fallbackOn, setFallbackOn] = useState(store?.regionFallbackEnabled !== false);
+  const [fb1, setFb1] = useState(store?.fallbackLocations?.[0] ?? 'us');
+  const [fb2, setFb2] = useState(store?.fallbackLocations?.[1] ?? 'eu');
   const [testModel, setTestModel] = useState(() => loadExtraModels()[0] || 'google/gemini-4-argon');
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
@@ -32,7 +36,12 @@ const VertexDirectPanel: React.FC<{
     if (!f) return;
     try {
       const sa = parseServiceAccount(await f.text());
-      const next = { sa, location };
+      const next = {
+        sa,
+        location,
+        regionFallbackEnabled: fallbackOn,
+        fallbackLocations: [fb1, fb2].filter(Boolean),
+      };
       saveVertexStore(next);
       setStore(next);
       setStatus(`已导入：${sa.client_email}（项目 ${sa.project_id}）。密钥只存在这台设备上。`);
@@ -44,6 +53,19 @@ const VertexDirectPanel: React.FC<{
   const changeLocation = (loc: string) => {
     setLocation(loc);
     if (store) { const next = { ...store, location: loc }; saveVertexStore(next); setStore(next); }
+  };
+
+  const updateFallback = (enabled: boolean, f1: string, f2: string) => {
+    setFallbackOn(enabled); setFb1(f1); setFb2(f2);
+    if (store) {
+      const next = {
+        ...store,
+        regionFallbackEnabled: enabled,
+        fallbackLocations: [f1, f2].filter(Boolean),
+      };
+      saveVertexStore(next);
+      setStore(next);
+    }
   };
 
   const test = async () => {
@@ -121,6 +143,25 @@ const VertexDirectPanel: React.FC<{
           <select value={location} onChange={e => changeLocation(e.target.value)} className="w-full mb-2 px-2 py-1.5 rounded-lg border border-slate-200 text-xs bg-white">
             {LOCATIONS.map(l => <option key={l} value={l}>{l}</option>)}
           </select>
+          <div className="mb-2.5 p-2.5 rounded-xl bg-slate-50 border border-slate-100 space-y-1.5">
+            <label className="flex items-center gap-2 text-[10.5px] font-medium text-slate-600">
+              <input type="checkbox" checked={fallbackOn} onChange={e => updateFallback(e.target.checked, fb1, fb2)} />
+              遇到 429 自动切换备用区域重试（默认开启）
+            </label>
+            {fallbackOn && (
+              <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                <select value={fb1} onChange={e => updateFallback(fallbackOn, e.target.value, fb2)} className="px-2 py-1 rounded-lg border border-slate-200 text-[10.5px] bg-white">
+                  {FALLBACK_OPTIONS.map(l => <option key={l || 'none'} value={l}>{l ? `备用1：${l}` : '备用1：无'}</option>)}
+                </select>
+                <select value={fb2} onChange={e => updateFallback(fallbackOn, fb1, e.target.value)} className="px-2 py-1 rounded-lg border border-slate-200 text-[10.5px] bg-white">
+                  {FALLBACK_OPTIONS.map(l => <option key={l || 'none'} value={l}>{l ? `备用2：${l}` : '备用2：无'}</option>)}
+                </select>
+              </div>
+            )}
+            <div className="text-[9.5px] text-slate-400 leading-relaxed">
+              Argon 支持 global / us / eu / europe-west2 / asia-southeast1；会自动跳过当前模型不支持的区域。
+            </div>
+          </div>
           <div className="flex items-center justify-between mb-1">
             <label className="text-[10px] text-slate-500">模型（默认填上次用的）</label>
             <button disabled={pulling} onClick={pull} className="text-[10px] text-indigo-500 disabled:opacity-50">{pulling ? '拉取中…' : '拉取模型'}</button>

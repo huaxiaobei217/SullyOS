@@ -491,8 +491,10 @@ export async function safeFetchJson(
 
             if (!response.ok) {
                 // 聊天请求本来不自动重试（怕重复扣费），但 429 是「还没开始生成就被拒」，
-                // 不会扣费：Vertex / Gemini 的共享额度一忙就回 429，等几秒再试多半就过了。最多再试 2 次。
-                if (response.status === 429 && isChatCompletionUrl(urlStr) && rate429Retries < 2 && !options.signal?.aborted) {
+                // 不会扣费：Vertex / Gemini 的共享额度一忙就回 429，等几秒再试多半就过了。
+                // 若 Vertex 已经把首选+备用区域全试过一遍（x-sully-vertex-exhausted=1），不再原地死等两轮。
+                const vertexExhausted = response.headers.get('x-sully-vertex-exhausted') === '1';
+                if (response.status === 429 && isChatCompletionUrl(urlStr) && !vertexExhausted && rate429Retries < 2 && !options.signal?.aborted) {
                     rate429Retries++;
                     const ra = Number(response.headers.get('retry-after'));
                     const delay = Number.isFinite(ra) && ra > 0 && ra <= 20 ? ra * 1000 : (rate429Retries === 1 ? 2500 : 6000);
@@ -501,6 +503,13 @@ export async function safeFetchJson(
                     await new Promise(r => setTimeout(r, delay));
                     attempt--;
                     continue;
+                }
+                // Non-retryable or last attempt: parse body for error details
+                if (vertexExhausted && response.status === 429) {
+                    const tried = response.headers.get('x-sully-vertex-tried') || '';
+                    const data = await safeResponseJson(response);
+                    const errMsg = formatApiErrorPayload(data, response.status);
+                    throw new Error(`API Error 429（已切换区域 ${tried.replace(/,/g, ' → ')} 仍限流）: ${errMsg}`);
                 }
                 // For retryable status codes, retry before giving up
                 if (retryableStatuses.has(response.status) && attempt < automaticRetryLimit) {
