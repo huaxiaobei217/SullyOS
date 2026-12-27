@@ -12,10 +12,12 @@ import {
   parseStPreset,
   compilePresetToText,
 } from '../../utils/stPreset';
+import { isFriendFeedAutoEnabled, setFriendFeedAutoEnabled } from '../../utils/friendFeedSettings';
 
 const GlobalPromptPanel: React.FC = () => {
   const [open, setOpen] = useState(false);
   const [state, setState] = useState(() => loadGlobalCustomPrompt());
+  const [bibiAuto, setBibiAuto] = useState(() => isFriendFeedAutoEnabled());
   const [msg, setMsg] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -105,6 +107,26 @@ const GlobalPromptPanel: React.FC = () => {
               清空
             </button>
             {msg && <span className="text-[11px] text-slate-500">{msg}</span>}
+          </div>
+
+          <div className="pt-2 border-t border-slate-100">
+            <label className="flex items-start gap-2 text-xs text-slate-600">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={bibiAuto}
+                onChange={e => {
+                  setBibiAuto(e.target.checked);
+                  setFriendFeedAutoEnabled(e.target.checked);
+                }}
+              />
+              <span>
+                允许角色在聊天 / 后台时顺手刷哔哔
+                <span className="block text-[10.5px] text-slate-400">
+                  默认关闭，防止每回一句就去发哔哔或在旧帖下面鬼打墙（手动进哔哔 App 刷/评不受影响）
+                </span>
+              </span>
+            </label>
           </div>
         </div>
       )}

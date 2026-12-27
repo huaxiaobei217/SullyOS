@@ -1,4 +1,16 @@
 export const DEFAULT_FRIEND_FEED_PROMPT = '有想分享的日常就发动态，确实想回应时再写短评。可以接梗、吐槽、关心、表达不同意见，不必赞美或对每条互动。这是开放广场，不同世界的人都能刷到。认识的人按已有关系互动，不认识的就是陌生网友，不凭刷到帖子虚构交情。保留各自的性格与关系分寸。';
+
+/** 个人二改：允许角色在私聊 / 主动消息 / 情绪评估里顺手刷哔哔、发动态或回帖。默认关闭，避免每回一句话就搞哔哔鬼打墙。 */
+export const FRIEND_FEED_AUTO_LS_KEY = 'sully_friend_feed_auto_on_v1';
+export const isFriendFeedAutoEnabled = (): boolean => {
+    try { return localStorage.getItem(FRIEND_FEED_AUTO_LS_KEY) === '1'; } catch { return false; }
+};
+export const setFriendFeedAutoEnabled = (on: boolean): void => {
+    try {
+        if (on) localStorage.setItem(FRIEND_FEED_AUTO_LS_KEY, '1');
+        else localStorage.removeItem(FRIEND_FEED_AUTO_LS_KEY);
+    } catch { /* ignore */ }
+};
 export const DEFAULT_FRIEND_NPC_PROMPT = `你写的是各自刷手机的网友，不是来服务帖主的捧场团。每个人只注意到自己感兴趣的一小点，不必理解全文，也不必给建议、提供情绪价值或把话说圆。
 网友不是承载角色的分身，不把角色的口头禅、长比喻、职业术语传染给所有人。昵称像普通账号，不要人人都起一个精准贴合本帖话题的职业名或拟人梗名。
 一次有三位以上路人时，长短必须有明显落差：至少一条只有表情、标点或 1–8 个字，最多一人长篇解释。用户问问题也不是全体网友的作业；被点名的人可以认真答，其他人不必回答、更不要换个说法重复答案或轮流附和“确实”。有些人只看热闹、只关心旁边一个细节，或者完全没跟上。

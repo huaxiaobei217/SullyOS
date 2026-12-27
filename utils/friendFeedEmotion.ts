@@ -5,7 +5,7 @@ import {createLocalId} from './localId.js';
 import {FRIEND_FEED_KEY, announceFriendFeedChanged, normalizePublicFriendFeed, friendPostsForCharacter, parseFriendFeed, readFriendFeed, type FriendFeedState} from './friendFeed';
 import {recentSourceComments, type FriendSourceReply} from './friendFeedSourceComments';
 import {readWeiboConnection, syncWeiboComments} from './friendFeedWeibo';
-import {DEFAULT_FRIEND_FEED_PROMPT, DEFAULT_FRIEND_NPC_PROMPT, resolveFriendFeedSettings, friendAccounts, friendAccountPrompt, type FriendRefreshKind} from './friendFeedSettings';
+import {DEFAULT_FRIEND_FEED_PROMPT, DEFAULT_FRIEND_NPC_PROMPT, resolveFriendFeedSettings, friendAccounts, friendAccountPrompt, isFriendFeedAutoEnabled, type FriendRefreshKind} from './friendFeedSettings';
 import {addFriendFeedNote, announceFriendFeedHistory} from './friendFeedNotes';
 import {FRIEND_FEED_MAIN_PROMPT_PREFIX, normalizeFriendFeedAction} from './friendFeedReplyFormat';
 import {sourceContext, type FriendFeedSource} from './friendFeedSource';
@@ -83,6 +83,9 @@ export async function prepareFriendFeedEmotionTask(
     userDisclosure?:FriendUserDisclosure,
 ): Promise<{id: string; prompt: string} | undefined> {
     if (forceJobId && source !== 'immediate') return;
+    // 手动打开哔哔 App 刷动态/评论（immediate/refresh/comments）照常工作；
+    // 聊天和后台搭车（emotion/main）默认关掉，免得一直刷屏鬼打墙。
+    if ((source === 'emotion' || source === 'main') && !isFriendFeedAutoEnabled()) return;
     if (!forceJobId && source === 'emotion' && random() >= FRIEND_FEED_BROWSE_PROBABILITY) return;
     // Only the selected character's readable candidates may be hydrated. No extra LLM request.
     if(source!=='refresh' && readWeiboConnection()) {

@@ -2,7 +2,7 @@ import React from 'react';
 import type {CharacterGroup, CharacterProfile} from '../types';
 import FriendFeedAccounts from './FriendFeedAccounts';
 import {FriendFeedTikHubSettings} from './FriendFeedTikHub';
-import {defaultFriendFeedSettings, DEFAULT_FRIEND_FEED_PROMPT, DEFAULT_FRIEND_NPC_PROMPT, type FriendFeedSettings} from '../utils/friendFeedSettings';
+import {defaultFriendFeedSettings, DEFAULT_FRIEND_FEED_PROMPT, DEFAULT_FRIEND_NPC_PROMPT, isFriendFeedAutoEnabled, setFriendFeedAutoEnabled, type FriendFeedSettings} from '../utils/friendFeedSettings';
 import type {PreferenceSection} from './FriendFeedSettingsMenu';
 
 export default function FriendFeedPreferences({value, onChange, disabled, embedded = false, characters = [], groups = [], section}: {
@@ -53,6 +53,8 @@ export default function FriendFeedPreferences({value, onChange, disabled, embedd
         </section>}
         {section === 'interaction' && <section className="ff-preferences-section" data-setup-section="interaction" tabIndex={-1} aria-label="互动与提示词">
         <p className="friend-feed-settings-hint">用户评论保存后立即调用一次对话 API，由角色或路人接话；帖主私聊会收到评论记录。失败直接显示错误，不后台重试、不等主 API。每次评论会产生模型用量。</p>
+        <label className="ff-toggle-row"><span>聊天 / 后台时顺手刷哔哔<small>默认关闭，防止每回一句话就发动态或在旧帖下面反复鬼打墙；关掉后在哔哔 App 里手动刷/评论仍正常可用</small></span><input type="checkbox" defaultChecked={isFriendFeedAutoEnabled()} disabled={disabled}
+            onChange={e => setFriendFeedAutoEnabled(e.target.checked)}/></label>
         <label className="ff-toggle-row"><span>让路人也来串场<small>世界书 NPC 或陌生网友；首页刷新目标 2～5 条新动态，评论可有 3～6 位路人接话</small></span><input type="checkbox" checked={value.npcEnabled} disabled={disabled}
             onChange={e => change({npcEnabled: e.target.checked})}/></label>
         <label className="ff-setting-field">哔哔提示词<textarea value={value.interactionPrompt} disabled={disabled} rows={5} maxLength={3000}
