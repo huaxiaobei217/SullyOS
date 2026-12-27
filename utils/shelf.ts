@@ -19,7 +19,7 @@ export interface ShelfBook {
   id: string;
   title: string;
   author: string;
-  format: 'txt' | 'epub';
+  format: 'txt' | 'epub' | 'md' | 'html';
   chapterTitles: string[];
   chapterSizes: number[];
   pos: { ch: number; para: number };
@@ -157,24 +157,104 @@ export async function parseEpub(buf: ArrayBuffer): Promise<{ title: string; auth
   return { title, author, chapters };
 }
 
+/** 解析 Markdown 为章节（按 # / ## 标题分章，去掉常见语法符号但保留自然段落） */
+function splitMarkdown(text: string, fallbackTitle: string): { title: string; chapters: ShelfChapter[] } {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  let title = fallbackTitle;
+  const chapters: ShelfChapter[] = [];
+  let curTitle = '';
+  let curParas: string[] = [];
+  const flush = () => {
+    const clean = curParas.map(p => p.trim()).filter(Boolean);
+    if (clean.length) chapters.push({ title: curTitle || `第 ${chapters.length + 1} 节`, paras: clean });
+    curParas = [];
+  };
+  const cleanMd = (s: string) => s
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/^>\s?/, '')
+    .trim();
+  for (const raw of lines) {
+    const h = raw.match(/^(#{1,2})\s+(.+?)\s*#*$/);
+    if (h) {
+      if (h[1].length === 1 && !chapters.length && !curParas.length && !curTitle) {
+        title = cleanMd(h[2]) || fallbackTitle;
+      }
+      flush();
+      curTitle = cleanMd(h[2]);
+      continue;
+    }
+    const line = cleanMd(raw);
+    if (line && !/^[-*_]{3,}$/.test(line)) curParas.push(line);
+  }
+  flush();
+  return { title, chapters };
+}
+
+/** 解析单文件 HTML 为章节（去掉脚本样式，按 h1/h2 分章） */
+function parseHtmlBook(text: string, fallbackTitle: string): { title: string; chapters: ShelfChapter[] } {
+  const doc = new DOMParser().parseFromString(text, 'text/html');
+  doc.querySelectorAll('script, style, nav, footer, header, noscript').forEach(el => el.remove());
+  const title = (doc.querySelector('title')?.textContent || doc.querySelector('h1')?.textContent || fallbackTitle).trim() || fallbackTitle;
+  const blocks = Array.from(doc.body?.querySelectorAll('h1, h2, p, li, blockquote') || []);
+  const chapters: ShelfChapter[] = [];
+  let curTitle = title;
+  let curParas: string[] = [];
+  const flush = () => {
+    const clean = curParas.map(p => p.trim()).filter(Boolean);
+    if (clean.length) chapters.push({ title: curTitle || `第 ${chapters.length + 1} 章`, paras: clean });
+    curParas = [];
+  };
+  for (const el of blocks) {
+    const tag = el.tagName.toLowerCase();
+    const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!t) continue;
+    if (tag === 'h1' || tag === 'h2') {
+      flush();
+      curTitle = t;
+    } else {
+      curParas.push(t);
+    }
+  }
+  flush();
+  if (!chapters.length) {
+    const bodyText = (doc.body?.textContent || '').trim();
+    if (bodyText) return { title, chapters: splitTxt(bodyText) };
+  }
+  return { title, chapters };
+}
+
 export async function importBook(file: File): Promise<ShelfBook> {
   const buf = await file.arrayBuffer();
-  const isEpub = /\.epub$/i.test(file.name) || file.type === 'application/epub+zip';
-  const baseName = file.name.replace(/\.(txt|epub)$/i, '');
+  const nameLower = file.name.toLowerCase();
+  const isEpub = /\.epub$/i.test(nameLower) || file.type === 'application/epub+zip';
+  const isMd = /\.(md|markdown)$/i.test(nameLower);
+  const isHtml = /\.(html?|xhtml)$/i.test(nameLower) || file.type === 'text/html';
+  const baseName = file.name.replace(/\.(txt|epub|md|markdown|html?|xhtml)$/i, '');
   let title = baseName; let author = ''; let chapters: ShelfChapter[];
   if (isEpub) {
     const r = await parseEpub(buf);
     title = r.title || baseName; author = r.author; chapters = r.chapters;
+  } else if (isMd) {
+    const r = splitMarkdown(decodeText(buf), baseName);
+    title = r.title || baseName; chapters = r.chapters;
+  } else if (isHtml) {
+    const r = parseHtmlBook(decodeText(buf), baseName);
+    title = r.title || baseName; chapters = r.chapters;
   } else {
     chapters = splitTxt(decodeText(buf));
     const m = baseName.match(/^《?(.+?)》?(?:\s*(?:作者[:：]?|by)\s*(.+))?$/i);
     if (m) { title = m[1].trim(); author = (m[2] || '').trim(); }
   }
   if (!chapters.length) throw new Error('没读到正文');
+  const format: ShelfBook['format'] = isEpub ? 'epub' : isMd ? 'md' : isHtml ? 'html' : 'txt';
   const id = uid('book');
   await DB.saveAssetRaw(bookKey(id), { chapters });
   const book: ShelfBook = {
-    id, title, author, format: isEpub ? 'epub' : 'txt',
+    id, title, author, format,
     chapterTitles: chapters.map(c => c.title), chapterSizes: chapters.map(c => c.paras.length),
     pos: { ch: 0, para: 0 }, readTo: chapters.map(() => -1),
     addedAt: Date.now(), lastReadAt: Date.now(), cover: COVERS[Math.floor(Math.random() * COVERS.length)], annotatedChapters: [],

@@ -20,6 +20,11 @@ import ChartCard from '../components/shelf/ChartCard';
 import PeoplePanel from '../components/shelf/PeoplePanel';
 import StatsPage from '../components/shelf/StatsPage';
 import { loadVocab, VOCAB_EVENT, addVocab, removeVocab, hasVocab, tokenize, isLatinText, lookupWord, sentenceOf, type VocabItem } from '../utils/shelfVocab';
+import {
+  SHELF_ILLUST_EVENT, getChapterIllusts, deleteIllust, isInlineIllustOn, setInlineIllustOn,
+  getIllustCapPerChapter, setIllustCapPerChapter, getIllustDailyStats, generateChapterIllustrations,
+  type ShelfIllust,
+} from '../utils/shelfIllust';
 
 const T = {
   paper: '#f6f1e7', paperDeep: '#ece4d3', ink: '#2f2a24', muted: '#8a7f70', faint: '#b9ae9c',
@@ -142,6 +147,49 @@ const ShelfApp: React.FC = () => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const voiceCache = useRef(new Map<string, Promise<string | null>>());
   const [playing, setPlaying] = useState('');
+  /* 随读配图（MoRead 1.6.0） */
+  const [illustTick, setIllustTick] = useState(0);
+  const [showIllust, setShowIllust] = useState(false);
+  const [illustZoom, setIllustZoom] = useState<ShelfIllust | null>(null);
+  const [illustMsg, setIllustMsg] = useState('');
+  useEffect(() => {
+    const h = () => setIllustTick(t => t + 1);
+    window.addEventListener(SHELF_ILLUST_EVENT, h);
+    return () => window.removeEventListener(SHELF_ILLUST_EVENT, h);
+  }, []);
+  const chapterIllusts = useMemo(
+    () => (book ? getChapterIllusts(book.id, ch) : []),
+    [book, ch, illustTick],
+  );
+  const illustsByPara = useMemo(() => {
+    const m = new Map<number, ShelfIllust[]>();
+    for (const item of chapterIllusts) {
+      const arr = m.get(item.para) || [];
+      arr.push(item);
+      m.set(item.para, arr);
+    }
+    return m;
+  }, [chapterIllusts]);
+  const inlineIllust = book ? isInlineIllustOn(book.id) : true;
+  const illustCap = getIllustCapPerChapter();
+  const illustStats = getIllustDailyStats();
+  void illustTick;
+  const runChapterIllust = async () => {
+    if (!book || !chapter?.paras?.length || busy) return;
+    setBusy('准备配图…');
+    setIllustMsg('正在挑段落…');
+    try {
+      const res = await generateChapterIllustrations(apiConfig, book, ch, chapter.paras, m => { setBusy(m); setIllustMsg(m); });
+      addToast?.(`这一章画好了 ${res.created} 张${res.failed ? `（失败 ${res.failed} 张）` : ''}`, 'success');
+      setIllustMsg('');
+    } catch (e: any) {
+      const msg = e?.message || '配图失败';
+      setIllustMsg(msg);
+      addToast?.(msg, 'error');
+    } finally {
+      setBusy('');
+    }
+  };
   /* 生词本 */
   const [vocab, setVocab] = useState<VocabItem[]>(loadVocab());
   useEffect(() => { const h = () => setVocab(loadVocab()); window.addEventListener(VOCAB_EVENT, h); return () => window.removeEventListener(VOCAB_EVENT, h); }, []);
@@ -513,7 +561,7 @@ const ShelfApp: React.FC = () => {
           <button onClick={closeApp} className="text-sm" style={{ color: T.muted }}>‹ 返回</button>
           <div className="font-serif text-lg tracking-widest">书影架</div>
           <button onClick={() => fileRef.current?.click()} disabled={importing} className="text-sm" style={{ color: T.accent }}>{importing ? '导入中…' : '＋ 书'}</button>
-          <input ref={fileRef} type="file" accept=".txt,.epub,text/plain,application/epub+zip" className="hidden" onChange={async e => {
+          <input ref={fileRef} type="file" accept=".txt,.epub,.md,.markdown,.html,.htm,text/plain,text/html,text/markdown,application/epub+zip" className="hidden" onChange={async e => {
             const f = e.target.files?.[0]; e.target.value = '';
             if (!f) return;
             setImporting(true);
@@ -646,6 +694,7 @@ const ShelfApp: React.FC = () => {
           <div className="text-[13px] font-serif truncate">{chapter?.title || ''}</div>
         </button>
         {readAloudSupported() && <button onClick={toggleListen} className="text-xs px-1" style={{ color: ra.active ? T.accent : T.muted }}>{ra.active ? '■ 停' : '听书'}</button>}
+        <button onClick={() => setShowIllust(true)} className="text-xs px-1" style={{ color: chapterIllusts.length ? T.accent : T.muted }}>插图{chapterIllusts.length ? ` ${chapterIllusts.length}` : ''}</button>
         <button onClick={openStage} className="text-xs px-1" style={{ color: T.muted }}>演出</button>
         <button onClick={() => { const v = !flip; setFlip(v); restoreRef.current = 'pos'; try { localStorage.setItem(FLIP_KEY, v ? '1' : '0'); } catch { /* ignore */ } if (!v) setTimeout(() => { const b = loadShelf().books.find(x => x.id === bookId); paraRefs.current[b?.pos.para || 0]?.scrollIntoView({ block: 'start' }); }, 60); }} className="text-xs px-1" style={{ color: T.muted }}>{flip ? '翻页' : '滚动'}</button>
         <button onClick={() => { const v = size >= 22 ? 15 : size + 1; setSize(v); try { localStorage.setItem(FONT_KEY, String(v)); } catch { /* ignore */ } }} className="text-xs px-1.5" style={{ color: T.muted }}>Aa {size}</button>
@@ -747,10 +796,11 @@ const ShelfApp: React.FC = () => {
                     <button onClick={() => { setBars(false); setShowType(false); setFlip(false); restoreRef.current = 'pos'; try { localStorage.setItem(FLIP_KEY, '0'); } catch { /* ignore */ } setTimeout(() => { const b = loadShelf().books.find(x => x.id === bookId); paraRefs.current[b?.pos.para || 0]?.scrollIntoView({ block: 'start' }); }, 60); }} className="px-1" style={{ color: T.muted }}>改成滚动</button>
                   </div>
                 )}
-                <div className="grid grid-cols-4 mt-3 text-[11px] text-center" style={{ color: T.ink }}>
+                <div className="grid grid-cols-5 mt-3 text-[11px] text-center" style={{ color: T.ink }}>
                   <button onClick={() => { setBars(false); setShowToc(true); }}>☰<div className="mt-0.5" style={{ color: T.muted }}>目录</div></button>
                   <button onClick={() => setShowType(v => !v)} style={{ color: showType ? T.accent : T.ink }}>Aa<div className="mt-0.5" style={{ color: T.muted }}>排版</div></button>
                   {readAloudSupported() ? <button onClick={() => { setBars(false); toggleListen(); }} style={{ color: ra.active ? T.accent : T.ink }}>{ra.active ? '■' : '♪'}<div className="mt-0.5" style={{ color: T.muted }}>{ra.active ? '停止' : '听书'}</div></button> : <span />}
+                  <button onClick={() => { setBars(false); setShowIllust(true); }} style={{ color: chapterIllusts.length ? T.accent : T.ink }}>▧<div className="mt-0.5" style={{ color: T.muted }}>插图</div></button>
                   <button onClick={openStage}><span style={{ fontFamily: FONTS.serif }}>演</span><div className="mt-0.5" style={{ color: T.muted }}>演出</div></button>
                 </div>
               </div>
@@ -770,6 +820,17 @@ const ShelfApp: React.FC = () => {
                 <button onClick={() => { setTapped(null); ra.start(i); }} className="text-[11px] px-2.5 py-1 rounded-full" style={{ background: T.paperDeep, color: T.muted }}>从这听</button>
               </div>
             )}
+            {inlineIllust && (illustsByPara.get(i) || []).map(ill => (
+              <figure key={ill.id} className="my-4 font-sans" onClick={() => setIllustZoom(ill)}>
+                <div className="rounded-xl overflow-hidden shadow-sm border" style={{ borderColor: T.line, background: T.paperDeep }}>
+                  <TokenImg value={ill.token} className="w-full h-auto block" />
+                </div>
+                <figcaption className="mt-1.5 flex items-center justify-between text-[10.5px] px-0.5" style={{ color: T.muted }}>
+                  <span>{ill.caption}</span>
+                  <span style={{ color: T.faint }}>AI 配图</span>
+                </figcaption>
+              </figure>
+            ))}
           </div>
         ))}
         <div ref={el => { paraRefs.current[chapter?.paras.length || 0] = el; }} className="pt-6 pb-4 text-center font-sans">
@@ -949,6 +1010,79 @@ const ShelfApp: React.FC = () => {
             <input value={say} onChange={e => setSay(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') send(); }} placeholder="吐槽一句…" className="flex-1 min-w-0 px-3 py-2 rounded-xl text-[13px] outline-none" style={{ background: T.paper, border: `1px solid ${T.line}` }} />
             <button onClick={send} disabled={!say.trim() || !!busy} className="px-4 rounded-xl text-[13px] text-white disabled:opacity-40" style={{ background: T.accent }}>说</button>
           </div>
+        </div>
+      )}
+
+      {/* 随读配图面板（MoRead 1.6.0） */}
+      {showIllust && (
+        <div className="absolute inset-0 z-40 flex items-end font-sans" style={{ background: 'rgba(30,24,18,0.38)' }} onClick={() => setShowIllust(false)}>
+          <div className="w-full rounded-t-3xl p-4 max-h-[82%] flex flex-col space-y-3" style={{ background: '#fffdf8', paddingBottom: 'calc(var(--safe-bottom, 0px) + 1rem)' }} onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <div className="text-[14px] font-semibold" style={{ color: T.ink }}>本章随读配图</div>
+              <button onClick={() => setShowIllust(false)} className="text-[12px]" style={{ color: T.muted }}>关闭</button>
+            </div>
+
+            <div className="flex items-center justify-between text-[11.5px] rounded-xl px-3 py-2" style={{ background: T.paperDeep, color: T.ink }}>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={inlineIllust} onChange={e => setInlineIllustOn(book.id, e.target.checked)} />
+                <span>插图排进正文（滚动模式生效）</span>
+              </label>
+              <span className="text-[10.5px]" style={{ color: T.muted }}>今日 {illustStats.ok} 张{illustStats.failed ? ` · 失败 ${illustStats.failed}` : ''}</span>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[11.5px]" style={{ color: T.muted }}>
+                <span>每章上限</span>
+                {[1, 2, 3, 4].map(n => (
+                  <button key={n} onClick={() => setIllustCapPerChapter(n)} className="w-6 h-6 rounded-full text-[11px]"
+                    style={{ background: illustCap === n ? T.accent : T.paperDeep, color: illustCap === n ? '#fff' : T.ink }}>
+                    {n}
+                  </button>
+                ))}
+              </div>
+              <button onClick={() => void runChapterIllust()} disabled={!!busy} className="px-4 py-1.5 rounded-full text-[12px] text-white disabled:opacity-40" style={{ background: T.accent }}>
+                {busy ? '生成中…' : '为本章配图'}
+              </button>
+            </div>
+
+            {illustMsg && <div className="text-[11px]" style={{ color: T.muted }}>{illustMsg}</div>}
+
+            <div className="flex-1 overflow-y-auto space-y-2 pt-1">
+              {chapterIllusts.length === 0 ? (
+                <div className="text-center text-[12px] py-6 rounded-xl border border-dashed" style={{ color: T.faint, borderColor: T.line }}>
+                  这一章还没有配图。点「为本章配图」会复用你的 NovelAI 设置画出最有画面感的段落。
+                </div>
+              ) : (
+                chapterIllusts.map(ill => (
+                  <div key={ill.id} className="rounded-xl p-2 flex gap-2.5 border" style={{ borderColor: T.line, background: T.paper }}>
+                    <button onClick={() => setIllustZoom(ill)} className="w-24 h-16 rounded-lg overflow-hidden shrink-0 bg-black/5">
+                      <TokenImg value={ill.token} className="w-full h-full object-cover" />
+                    </button>
+                    <div className="flex-1 min-w-0 flex flex-col justify-between">
+                      <div>
+                        <div className="text-[12px] font-medium truncate" style={{ color: T.ink }}>{ill.caption}</div>
+                        <div className="text-[10px]" style={{ color: T.muted }}>第 {ill.para + 1} 段附近 · AI 配图</div>
+                      </div>
+                      <div className="flex justify-end">
+                        <button onClick={() => void deleteIllust(ill.id)} className="text-[10.5px]" style={{ color: '#c2603d' }}>删掉</button>
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 插图全屏预览 */}
+      {illustZoom && (
+        <div className="absolute inset-0 z-50 flex flex-col items-center justify-center p-5 font-sans" style={{ background: 'rgba(18,15,12,0.88)' }} onClick={() => setIllustZoom(null)}>
+          <div className="max-w-full max-h-[75%] rounded-2xl overflow-hidden shadow-2xl" onClick={e => e.stopPropagation()}>
+            <TokenImg value={illustZoom.token} className="max-w-full max-h-[70vh] object-contain block" />
+          </div>
+          <div className="mt-3 text-[13px] text-white/90 text-center">{illustZoom.caption}</div>
+          <div className="mt-1 text-[10.5px] text-white/50">AI 配图 · 点空白处关闭</div>
         </div>
       )}
     </div>
