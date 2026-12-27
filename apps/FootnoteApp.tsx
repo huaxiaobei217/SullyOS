@@ -7,6 +7,7 @@ import { useOS } from '../context/OSContext';
 import { CaretLeft, Star, Trash, ArrowsClockwise, Play, Pause, PencilSimple, ChatCircle, TextAa, Translate, ImageSquare, DownloadSimple, PaperPlaneTilt, Sparkle, Moon } from '@phosphor-icons/react';
 import { isNaiReady, generateNaiImage } from '../utils/nai';
 import { shareNote, shareRadio, shareQa, shareCapsule } from '../utils/footnoteShare';
+import { exportCapsuleCardPng } from '../utils/capsuleCard';
 import { isFootnoteChatOn, setFootnoteChatOn } from '../utils/footnoteChat';
 import { computeHateStats, saveHateTotal, type HateStats } from '../utils/hateCounter';
 import { startNoise, NOISE_NAMES, NOISE_KINDS, type NoiseKind, type NoisePlayer } from '../utils/sleepNoise';
@@ -1223,8 +1224,11 @@ const CapsuleTab: React.FC<{ char: any; apiConfig: any; capsules: Capsule[]; onE
                   <div className="leading-relaxed text-[13px]" style={{ fontFamily: serif }}>{view.reaction}</div>
                 </div>
               )}
-              <div className="flex justify-between mt-4 text-[11px]">
-                <button onClick={() => shareCapsule(view, char.name, userName).then(() => onShared?.()).catch(onErr)} className="flex items-center gap-1"><PaperPlaneTilt size={13} />发到聊天</button>
+              <div className="flex items-center justify-between mt-4 text-[11px]">
+                <div className="flex items-center gap-3">
+                  <button onClick={() => shareCapsule(view, char.name, userName).then(() => onShared?.()).catch(onErr)} className="flex items-center gap-1"><PaperPlaneTilt size={13} />发到聊天</button>
+                  <button onClick={() => void exportCapsuleCardPng(view, char.name).catch(onErr)} className="flex items-center gap-1" style={{ color: T.candle }}>存成卡片图</button>
+                </div>
                 <button onClick={() => setViewId(null)} className="opacity-60">收起</button>
               </div>
             </div>

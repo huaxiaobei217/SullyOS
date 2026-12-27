@@ -347,8 +347,8 @@ export const RADIO_CHANNELS: { id: RadioChannel; name: string; desc: string; tas
     task: '从你的唱片架上抽一张你真心喜欢的专辑或单曲（真实存在，符合你的口味），讲它背后的故事：录音时的轶事、歌手当时的处境、你第一次听它是在哪里、为什么想今晚放给 {{user}} 听。轶事只讲确实有记载的，拿不准就说「据说」。300–500 字。',
   },
   {
-    id: 'asmr', name: 'ASMR 贴耳', desc: '近麦低语、呼吸与慢停顿，配白噪音最佳',
-    task: '今晚是 ASMR 贴耳低语模式：像凑在 {{user}} 耳边戴着耳机轻声说话，把距离感拉得很近。可以轻轻数呼吸、安抚、讲几句带点坏笑又不吵人的私房话、或者用极慢的节奏哄 ta 放松下来。不要写流水账日报。写成 8～12 个极短的段落，每段一到两句，留出停顿和呼吸感。约 220–360 字。',
+    id: 'asmr', name: 'ASMR 贴耳', desc: '随机夜话主题 · 全程近麦低语不突兀',
+    task: '今晚是 ASMR 贴耳低语模式：像关灯后凑在 {{user}} 耳边极轻极慢地说话。不要套模板（不要每次都数呼吸或讲同一套哄睡套话），而是从今晚随机抽到的夜话方向自然展开。写成 8～12 个很短的段落，每段一到两句，留白多、句子轻，全程保持贴耳的低音量和克制节奏，不要突然切回平时明亮/吐槽的聊天腔，禁止感叹号。约 220–380 字。',
   },
   {
     id: 'free', name: '他看着办', desc: '今晚讲什么他自己决定，也可以点个题',
@@ -388,10 +388,11 @@ const radioToneGuide = (channel?: RadioChannel): string => {
     if (channel === 'asmr') {
       return `
 
-### ASMR 贴耳语气（念的时候用）
-这是近麦低语 ASMR，请在 <语音> 里自然穿插少量贴耳语气标签：优先用 [whispers]、[softly]、[close to mic]、[low, warm voice]、[exhales softly]、[short pause]、[long pause]、[soft laugh]${isElevenLabsV4Model(m) ? '，也可以用贴合句意的细腻英文提示（如 [quiet, teasing whisper]、[slow, gentle murmur]）' : ''}。
-- 标签只放在 <语音> 里面（字幕里不要），每段 1–2 个，留白比说话重要。
-- 声音始终轻、近、慢，绝不要喊叫、大笑、惊呼或急促连读。`;
+### ASMR 贴耳控声（极其重要，防止声音忽大忽小）
+因为你的音色平时偏日常对话，所以**每一段** <语音> 的开头**必须**带一个轻声锚点标签（在下面几个里自然轮换，别只抄同一个）：\`[whispers]\`、\`[softly, close to mic]\`、\`[quiet whisper]\`、\`[low, soft murmur]\`、\`[softly, low voice]\`。
+- 句中可偶尔加 \`[short pause]\`、\`[long pause]\`、\`[exhales softly]\`${isElevenLabsV4Model(m) ? ' 或贴合语境的轻声提示（如 \`[barely audible, gentle]\`、\`[slow, calm whisper]\`）' : ''}。
+- 标签只放在 <语音> 里（字幕保持干净）。
+- **整篇从头到尾锁死轻、近、慢的低音量**：绝对不要突然切回明亮日常语气，不要大笑、不要挑高尾音、不要连珠炮、不要写 \`!\` / \`！\`。`;
     }
     return `
 
@@ -402,15 +403,33 @@ const radioToneGuide = (channel?: RadioChannel): string => {
   } catch { return ''; }
 };
 
+const ASMR_SPARKS = [
+  '窗外刚飘过的雨、路灯照在百叶窗上的光影',
+  '一件很旧、你自己快忘了但突然想起的小物',
+  '想象此刻两人坐在一列深夜空荡荡的慢车上',
+  '把手机屏幕调暗，低声聊一个安静又带点神秘的小问题',
+  '讲一个你记忆里最安静的清晨或深夜街道',
+  '用极慢的节奏读一段你随手编的短小夜色碎片',
+  '像关灯后的耳边悄悄话，说一个平日不会坦白的小偏好',
+  '描写一杯慢慢变凉的茶或黑胶唱片转到尾声的沙沙声',
+  '把今天所有吵闹的念头一件件轻声放到门外',
+  '挑一个冷门又温柔的英文单词，低声解释它的画面和读音',
+];
+
 export async function playRadio(char: CharacterProfile, apiConfig: APIConfig, channel: RadioChannel, voiceLang = '', topic = '', extra = ''): Promise<RadioPiece> {
   const ch = RADIO_CHANNELS.find(c => c.id === channel)!;
   const recent = loadFootnote().radio.filter(r => r.charId === char.id && r.channel === channel).slice(0, 10).map(r => r.title);
-  const life = await buildTodayLifeBlock(char, '{{user}}').catch(() => '');
+  const life = channel === 'asmr' ? '' : await buildTodayLifeBlock(char, '{{user}}').catch(() => '');
+  const asmrSpark = channel === 'asmr' && !topic.trim()
+    ? `\n今晚的随机夜话方向（只作灵感，别照抄词句）：「${ASMR_SPARKS[Math.floor(Math.random() * ASMR_SPARKS.length)]}」。`
+    : '';
   const { text } = await call(char, apiConfig,
     `${life ? `${life}\n（电台里可以聊两句今天怎么过的，但主题还是这个频道。）\n\n` : ''}### 【页脚 · 深夜点播机：${ch.name}】
 现在是睡前，你在给 {{user}} 点播。
-${ch.task}${topic.trim() ? `\n{{user}} 今晚点了个题：「${topic.trim().slice(0, 100)}」——围绕它讲，怎么理解、从哪讲起由你。` : ''}${extra ? `\n${extra}` : ''}
-这是要念出来的睡前电台：就用你平时说话的声音和语气，自然、放松，像睡前躺着跟 ta 聊天——不用刻意压嗓子、装温柔或发嗲；只是别突然拔高音量、大笑或惊呼，少用感叹号，情绪放在字里；写成很多个短段落，每段一到三句话，像一句一句讲给 ta 听。不要写成报告。
+${ch.task}${asmrSpark}${topic.trim() ? `\n{{user}} 今晚点了个题：「${topic.trim().slice(0, 100)}」——围绕它讲，怎么理解、从哪讲起由你。` : ''}${extra ? `\n${extra}` : ''}
+${channel === 'asmr'
+  ? '注意：全程保持压低的近麦低语感，不要写得像平时发微信闲聊，也不要夹杂日常报备和感叹号。'
+  : '这是要念出来的睡前电台：就用你平时说话的声音和语气，自然、放松，像睡前躺着跟 ta 聊天——不用刻意压嗓子、装温柔或发嗲；只是别突然拔高音量、大笑或惊呼，少用感叹号，情绪放在字里；写成很多个短段落，每段一到三句话，像一句一句讲给 ta 听。不要写成报告。'}
 不要重复最近讲过的：${recent.join('、') || '（还没有）'}
 第一行写一个短标题（10 字以内），空一行后写正文。不要用 Markdown 符号。${voiceLang ? `
 
