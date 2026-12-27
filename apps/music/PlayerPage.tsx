@@ -9,7 +9,7 @@ import { useMusic } from '../../context/MusicContext';
 import { C, MizuHeader, GlassProgress, PlayControls } from './MusicUI';
 import Cover from './Cover';
 import SongActionSheet from './SongActionSheet';
-import { Heart, Repeat, RepeatOnce, Shuffle, DotsThree, Play, Headphones, Check } from '@phosphor-icons/react';
+import { Heart, Repeat, RepeatOnce, Shuffle, DotsThree, Play, Headphones, Check, Clock, List } from '@phosphor-icons/react';
 import { useOS } from '../../context/OSContext';
 import { listenToSong, loadDiaries, songKeyOf, isListenApiReady, LISTEN_DIARY_CHANGED_EVENT, ListenDiary, analyzeSong, getAnalysis, SongAnalysis, plainAnalysis, getUserSongNote, saveUserSongNote } from '../../utils/music/songListen';
 import { NotePencil } from '@phosphor-icons/react';
@@ -28,10 +28,13 @@ const PlayerPage: React.FC<{
   companions?: React.ReactNode;
 }> = ({ onBack, toast, companions }) => {
   const {
-    current, playing, progress, duration, loadingSong, lyric, tlyric, activeLyricIdx,
-    togglePlay, nextSong, prevSong, seek, playMode, setPlayMode,
+    queue, idx, current, playing, progress, duration, loadingSong, lyric, tlyric, activeLyricIdx,
+    playSong, togglePlay, nextSong, prevSong, seek, playMode, setPlayMode, playOrder,
+    sleepTimerRemainingSec, sleepTimerAfterSong, setSleepTimer,
     listeningTogetherWith, addListeningPartner, removeListeningPartner,
   } = useMusic();
+  const [showTimer, setShowTimer] = useState(false);
+  const [showQueue, setShowQueue] = useState(false);
   const { characters } = useOS();
   const [pickPartner, setPickPartner] = useState(false);
   const [showDiary, setShowDiary] = useState(false);
@@ -252,18 +255,108 @@ const PlayerPage: React.FC<{
       {/* 控制条 */}
       <div className="relative z-10 px-6 pb-6 pt-1">
         <div className="flex items-center justify-between mb-2">
-          <button onClick={() => { const on = toggleFavorite(current); setLiked(on); toast(on ? '已加入我喜欢' : '已取消喜欢', 'success'); }}
-            className="p-1.5" style={{ color: liked ? '#f43f5e' : C.muted }}>
-            <Heart size={20} weight={liked ? 'fill' : 'regular'} />
-          </button>
+          <div className="flex items-center gap-1">
+            <button onClick={() => { const on = toggleFavorite(current); setLiked(on); toast(on ? '已加入我喜欢' : '已取消喜欢', 'success'); }}
+              className="p-1.5" style={{ color: liked ? '#f43f5e' : C.muted }}>
+              <Heart size={20} weight={liked ? 'fill' : 'regular'} />
+            </button>
+            <button onClick={() => setShowTimer(true)} className="p-1.5 flex items-center gap-1"
+              style={{ color: (sleepTimerRemainingSec > 0 || sleepTimerAfterSong) ? C.primary : C.muted }} title="定时关闭">
+              <Clock size={19} weight={(sleepTimerRemainingSec > 0 || sleepTimerAfterSong) ? 'fill' : 'regular'} />
+              {(sleepTimerRemainingSec > 0 || sleepTimerAfterSong) && (
+                <span className="text-[10px] font-mono">
+                  {sleepTimerAfterSong ? '播完' : fmt(sleepTimerRemainingSec)}
+                </span>
+              )}
+            </button>
+          </div>
           <span className="text-[10px] px-2 py-0.5 rounded-full" style={{ color: C.muted, border: `1px solid ${C.muted}40` }}>
             {current.lxSource ? `${SOURCE_LABEL[current.lxSource] || current.lxSource} · ${LX_QUALITY_LABEL[loadLxQualityPref()]}` : ''}
           </span>
-          <button onClick={cycleMode} className="p-1.5" style={{ color: C.muted }}><ModeIcon size={20} /></button>
+          <div className="flex items-center gap-1">
+            <button onClick={cycleMode} className="p-1.5" style={{ color: C.muted }}><ModeIcon size={20} /></button>
+            <button onClick={() => setShowQueue(true)} className="p-1.5" style={{ color: C.muted }} title="播放队列"><List size={20} /></button>
+          </div>
         </div>
         <GlassProgress progress={progress} duration={duration} fmtTime={fmt} onSeek={seek} />
         <PlayControls playing={playing} loading={loadingSong} onPrev={prevSong} onToggle={togglePlay} onNext={nextSong} />
       </div>
+
+      {/* 睡眠定时面板 */}
+      {showTimer && (
+        <div className="absolute inset-0 z-50 flex items-end" onClick={() => setShowTimer(false)}>
+          <div className="absolute inset-0 bg-black/30" />
+          <div className="relative w-full rounded-t-3xl px-4 pb-6 pt-3 space-y-2" style={{ background: 'rgba(255,255,255,0.97)' }} onClick={e => e.stopPropagation()}>
+            <div className="mx-auto w-10 h-1 rounded-full bg-black/10 mb-1" />
+            <div className="text-sm font-semibold px-1" style={{ color: C.text }}>定时关闭</div>
+            <div className="grid grid-cols-3 gap-2 pt-1">
+              {([
+                [null, '不定时'],
+                ['song', '播完这首'],
+                [15, '15 分钟'],
+                [30, '30 分钟'],
+                [45, '45 分钟'],
+                [60, '60 分钟'],
+                [90, '90 分钟'],
+              ] as const).map(([val, label]) => (
+                <button key={String(val)} onClick={() => {
+                  setSleepTimer(val);
+                  setShowTimer(false);
+                  toast(val === null ? '已取消定时' : val === 'song' ? '播完这首后暂停' : `${val} 分钟后渐弱暂停`, 'success');
+                }} className="py-2 rounded-xl text-xs font-medium active:scale-95 transition"
+                  style={{ background: C.bgDeep, color: C.text }}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 播放队列（按真实下一首顺序展示，随机模式也严格一致） */}
+      {showQueue && (
+        <div className="absolute inset-0 z-50 flex items-end" onClick={() => setShowQueue(false)}>
+          <div className="absolute inset-0 bg-black/30" />
+          <div className="relative w-full rounded-t-3xl pb-6 pt-3 max-h-[65%] flex flex-col" style={{ background: 'rgba(255,255,255,0.97)' }} onClick={e => e.stopPropagation()}>
+            <div className="mx-auto w-10 h-1 rounded-full bg-black/10 mb-2" />
+            <div className="px-4 pb-2 flex items-center justify-between">
+              <span className="text-sm font-semibold" style={{ color: C.text }}>
+                接下来播放（{playMode === 'shuffle' ? '随机顺序' : playMode === 'single' ? '单曲循环' : '列表顺序'}）
+              </span>
+              <span className="text-[11px]" style={{ color: C.muted }}>{queue.length} 首</span>
+            </div>
+            <div className="flex-1 overflow-y-auto px-2">
+              {(() => {
+                const order = playMode === 'shuffle' && playOrder.length === queue.length
+                  ? playOrder
+                  : Array.from({ length: queue.length }, (_, i) => i);
+                const curPos = Math.max(0, order.indexOf(idx));
+                const rotated = [...order.slice(curPos), ...order.slice(0, curPos)];
+                return rotated.map((qIdx, pos) => {
+                  const s = queue[qIdx];
+                  if (!s) return null;
+                  const isCur = qIdx === idx;
+                  const isNext = pos === 1;
+                  return (
+                    <button key={`${s.id}-${qIdx}`} onClick={() => {
+                      void playSong(s, { replaceQueue: queue, startIdx: qIdx });
+                      setShowQueue(false);
+                    }} className="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-left active:bg-black/5">
+                      <span className="w-9 text-[10px] font-mono shrink-0" style={{ color: isCur || isNext ? C.primary : C.faint }}>
+                        {isCur ? '正在播' : isNext ? '下一首' : pos}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className={`text-[13px] truncate ${isCur ? 'font-semibold' : ''}`} style={{ color: isCur ? C.primary : C.text }}>{s.name}</div>
+                        <div className="text-[10.5px] truncate" style={{ color: C.muted }}>{s.artists}</div>
+                      </div>
+                    </button>
+                  );
+                });
+              })()}
+            </div>
+          </div>
+        </div>
+      )}
 
       {menu && <SongActionSheet song={current} onClose={() => setMenu(false)} toast={toast} />}
 

@@ -373,6 +373,12 @@ interface MusicContextType {
   // 播放模式 & 喜欢
   playMode: PlayMode;
   setPlayMode: (m: PlayMode) => void;
+  /** 真正的播放顺序索引（shuffle 模式下与「下一首 / 上一首」严格一致） */
+  playOrder: number[];
+  /** 睡眠定时关闭 */
+  sleepTimerRemainingSec: number;
+  sleepTimerAfterSong: boolean;
+  setSleepTimer: (mode: number | 'song' | null) => void;
   liked: boolean;
   toggleLike: () => Promise<void>;
 
@@ -655,6 +661,68 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const requestedSongIdRef = useRef<number | null>(null);
   const modeRef = useRef(playMode); modeRef.current = playMode;
   const cfgRef = useRef(cfg); cfgRef.current = cfg;
+
+  /* ───────── 真正的 Fisher-Yates 随机顺序（保证队列显示与下一首严格一致） ───────── */
+  const buildOrder = useCallback((len: number, anchorIdx: number, mode: PlayMode): number[] => {
+    const seq = Array.from({ length: len }, (_, i) => i);
+    if (mode !== 'shuffle' || len <= 1) return seq;
+    const rest = seq.filter(i => i !== anchorIdx);
+    for (let i = rest.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [rest[i], rest[j]] = [rest[j], rest[i]];
+    }
+    return anchorIdx >= 0 && anchorIdx < len ? [anchorIdx, ...rest] : rest;
+  }, []);
+  const [playOrder, setPlayOrder] = useState<number[]>(() => buildOrder(queue.length, idx, playMode));
+  const playOrderRef = useRef<number[]>(playOrder); playOrderRef.current = playOrder;
+  const queueSig = queue.map(s => `${s.id}`).join('|');
+  useEffect(() => {
+    const next = buildOrder(queue.length, idxRef.current, playMode);
+    playOrderRef.current = next;
+    setPlayOrder(next);
+  }, [queueSig, queue.length, playMode, buildOrder]);
+
+  /* ───────── 音乐睡眠定时关闭（最后 3 秒平滑淡出再暂停） ───────── */
+  const [sleepTimerEndAt, setSleepTimerEndAt] = useState<number | null>(null);
+  const [sleepTimerRemainingSec, setSleepTimerRemainingSec] = useState(0);
+  const [sleepTimerAfterSong, setSleepTimerAfterSong] = useState(false);
+  const sleepAfterSongRef = useRef(false); sleepAfterSongRef.current = sleepTimerAfterSong;
+
+  const setSleepTimer = useCallback((mode: number | 'song' | null) => {
+    if (mode === null) {
+      setSleepTimerEndAt(null); setSleepTimerRemainingSec(0); setSleepTimerAfterSong(false);
+      return;
+    }
+    if (mode === 'song') {
+      setSleepTimerEndAt(null); setSleepTimerRemainingSec(0); setSleepTimerAfterSong(true);
+      return;
+    }
+    const mins = Math.max(1, Math.round(mode));
+    setSleepTimerAfterSong(false);
+    setSleepTimerEndAt(Date.now() + mins * 60000);
+    setSleepTimerRemainingSec(mins * 60);
+  }, []);
+
+  useEffect(() => {
+    if (!sleepTimerEndAt) return;
+    const tick = () => {
+      const rem = Math.max(0, Math.ceil((sleepTimerEndAt - Date.now()) / 1000));
+      setSleepTimerRemainingSec(rem);
+      const a = audioRef.current;
+      if (a && rem > 0 && rem <= 3) {
+        a.volume = Math.max(0, Math.min(1, rem / 3));
+      }
+      if (rem <= 0) {
+        if (a) { a.pause(); a.volume = 1; }
+        setSleepTimerEndAt(null);
+        setSleepTimerRemainingSec(0);
+        toast('定时到了，先帮你暂停啦，晚安', 'info');
+      }
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [sleepTimerEndAt, toast]);
   const endedHandlerRef = useRef<() => void>(() => {});
 
   // 初始化 audio（仅 Provider 生命周期创建一次）
@@ -949,38 +1017,66 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, [toast]);
 
-  // 下一首 / 上一首
+  // 下一首 / 上一首（随机模式下严格按 playOrder 走，和队列显示完全一致）
   const nextSong = useCallback(() => {
     const q = queueRef.current; if (!q.length) return;
     const cur = idxRef.current; if (cur < 0) return;
     let n: number;
-    if (modeRef.current === 'shuffle' && q.length > 1) {
-      do { n = Math.floor(Math.random() * q.length); } while (n === cur);
-    } else if (modeRef.current === 'single') {
+    if (modeRef.current === 'single') {
       n = cur;
+    } else if (modeRef.current === 'shuffle' && q.length > 1) {
+      let order = playOrderRef.current;
+      if (order.length !== q.length) {
+        order = buildOrder(q.length, cur, 'shuffle');
+        playOrderRef.current = order; setPlayOrder(order);
+      }
+      const pos = order.indexOf(cur);
+      if (pos >= 0 && pos + 1 < order.length) {
+        n = order[pos + 1];
+      } else {
+        // 一轮放完重新洗牌，且保证新一轮第一首不是刚放完的这首
+        const fresh = buildOrder(q.length, cur, 'shuffle');
+        const rotated = fresh.length > 1 ? [...fresh.slice(1), fresh[0]] : fresh;
+        playOrderRef.current = rotated; setPlayOrder(rotated);
+        n = rotated[0];
+      }
     } else {
       n = (cur + 1) % q.length;
     }
     setIdx(n); playSong(q[n], { alsoSetQueue: false });
-  }, [playSong]);
+  }, [playSong, buildOrder]);
 
   const prevSong = useCallback(() => {
     const q = queueRef.current; if (!q.length) return;
     const cur = idxRef.current; if (cur < 0) return;
-    const n = (cur - 1 + q.length) % q.length;
+    let n: number;
+    if (modeRef.current === 'shuffle' && q.length > 1) {
+      const order = playOrderRef.current;
+      const pos = order.indexOf(cur);
+      n = order.length === q.length && pos >= 0 ? order[(pos - 1 + order.length) % order.length] : (cur - 1 + q.length) % q.length;
+    } else {
+      n = (cur - 1 + q.length) % q.length;
+    }
     setIdx(n); playSong(q[n], { alsoSetQueue: false });
   }, [playSong]);
 
   // 自动下一首（end 事件）— 通过 ref 转发，以免 useEffect([], []) 闭包陷阱
   useEffect(() => {
     endedHandlerRef.current = () => {
+      if (sleepAfterSongRef.current) {
+        setSleepTimerAfterSong(false);
+        const a = audioRef.current;
+        if (a) { a.pause(); a.volume = 1; }
+        toast('这首播完啦，先帮你停下来', 'info');
+        return;
+      }
       if (modeRef.current === 'single') {
         const a = audioRef.current; if (a) { a.currentTime = 0; a.play().catch(() => {}); }
         return;
       }
       nextSong();
     };
-  }, [nextSong]);
+  }, [nextSong, toast]);
 
   const togglePlay = useCallback(() => {
     const a = audioRef.current; if (!a) return;
@@ -1240,6 +1336,8 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     profile, refreshProfile,
     playSong, togglePlay, nextSong, prevSong, seek,
     playMode, setPlayMode,
+    playOrder,
+    sleepTimerRemainingSec, sleepTimerAfterSong, setSleepTimer,
     liked, toggleLike,
     listeningTogetherWith, addListeningPartner, removeListeningPartner, clearListeningPartners,
     recentTrackChange,
