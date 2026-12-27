@@ -401,3 +401,18 @@ export function getGlobalCustomPromptText(): string {
   if (!s.enabled) return '';
   return s.text.trim();
 }
+
+/* ───────── 精简日常背景开关（普通聊天少报备、保留主动消息的日常点缀） ───────── */
+
+const LS_SLIM_DAILY_BG_KEY = 'sully_slim_daily_bg_v1';
+
+export function isSlimDailyBgEnabled(): boolean {
+  try { return localStorage.getItem(LS_SLIM_DAILY_BG_KEY) === '1'; } catch { return false; }
+}
+
+export function setSlimDailyBgEnabled(on: boolean): void {
+  try {
+    if (on) localStorage.setItem(LS_SLIM_DAILY_BG_KEY, '1');
+    else localStorage.removeItem(LS_SLIM_DAILY_BG_KEY);
+  } catch { /* ignore */ }
+}

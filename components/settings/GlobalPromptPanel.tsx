@@ -11,6 +11,8 @@ import {
   clearGlobalCustomPrompt,
   parseStPreset,
   compilePresetToText,
+  isSlimDailyBgEnabled,
+  setSlimDailyBgEnabled,
 } from '../../utils/stPreset';
 import { isFriendFeedAutoEnabled, setFriendFeedAutoEnabled } from '../../utils/friendFeedSettings';
 
@@ -18,6 +20,7 @@ const GlobalPromptPanel: React.FC = () => {
   const [open, setOpen] = useState(false);
   const [state, setState] = useState(() => loadGlobalCustomPrompt());
   const [bibiAuto, setBibiAuto] = useState(() => isFriendFeedAutoEnabled());
+  const [slimDaily, setSlimDaily] = useState(() => isSlimDailyBgEnabled());
   const [msg, setMsg] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -124,6 +127,23 @@ const GlobalPromptPanel: React.FC = () => {
                 允许角色在聊天 / 后台时顺手刷哔哔
                 <span className="block text-[10.5px] text-slate-400">
                   默认关闭，防止每回一句就去发哔哔或在旧帖下面鬼打墙（手动进哔哔 App 刷/评不受影响）
+                </span>
+              </span>
+            </label>
+            <label className="flex items-start gap-2 text-xs text-slate-600 mt-2.5">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={slimDaily}
+                onChange={e => {
+                  setSlimDaily(e.target.checked);
+                  setSlimDailyBgEnabled(e.target.checked);
+                }}
+              />
+              <span>
+                精简日常背景（少报备、更松弛轻佻）
+                <span className="block text-[10.5px] text-slate-400">
+                  开启后普通聊天不硬塞逛网/状态/跟进事项/纸条/出差，只有主动消息或你主动问起时才带；省 token 且减少刻意日常感
                 </span>
               </span>
             </label>

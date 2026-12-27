@@ -70,7 +70,7 @@ export interface QaRound {
   id: string; charId: string; question: string; fromBank: boolean;
   mine: string; his: string; reaction: string; createdAt: number;
 }
-export type RadioChannel = 'gossip' | 'sonnet' | 'travel' | 'record' | 'free' | 'patent';
+export type RadioChannel = 'gossip' | 'sonnet' | 'travel' | 'record' | 'asmr' | 'free' | 'patent';
 export interface RadioPiece { id: string; charId: string; channel: RadioChannel; title: string; text: string; createdAt: number; voiceLang?: string; }
 
 /** 时间胶囊：写给未来的自己，他的话一起封进去，到日子才能拆 */
@@ -347,6 +347,10 @@ export const RADIO_CHANNELS: { id: RadioChannel; name: string; desc: string; tas
     task: '从你的唱片架上抽一张你真心喜欢的专辑或单曲（真实存在，符合你的口味），讲它背后的故事：录音时的轶事、歌手当时的处境、你第一次听它是在哪里、为什么想今晚放给 {{user}} 听。轶事只讲确实有记载的，拿不准就说「据说」。300–500 字。',
   },
   {
+    id: 'asmr', name: 'ASMR 贴耳', desc: '近麦低语、呼吸与慢停顿，配白噪音最佳',
+    task: '今晚是 ASMR 贴耳低语模式：像凑在 {{user}} 耳边戴着耳机轻声说话，把距离感拉得很近。可以轻轻数呼吸、安抚、讲几句带点坏笑又不吵人的私房话、或者用极慢的节奏哄 ta 放松下来。不要写流水账日报。写成 8～12 个极短的段落，每段一到两句，留出停顿和呼吸感。约 220–360 字。',
+  },
+  {
     id: 'free', name: '他看着办', desc: '今晚讲什么他自己决定，也可以点个题',
     task: '今晚讲什么由你决定：可以是最近你们聊过的事的后续、你最近在看的书或电影、某个突然想起来的小事、一个你一直想跟 ta 说的念头……挑一个你此刻真的想讲的，用你的方式讲给 {{user}} 听。300–500 字。',
   },
@@ -375,12 +379,20 @@ export const parseRadioSegments = (text: string): { zh: string; voice: string }[
   return out;
 };
 
-/** 电台的语气：用 ElevenLabs v3 / v4 念时，让他在外语那句里加几处英文方括号语气标签（睡前电台的分寸） */
-const radioToneGuide = (): string => {
+/** 电台的语气：用 ElevenLabs v3 / v4 念时，让他在外语那句里加几处英文方括号语气标签（睡前电台 / ASMR 的分寸） */
+const radioToneGuide = (channel?: RadioChannel): string => {
   try {
     if (getTtsProvider() !== 'elevenlabs') return '';
     const m = getElevenLabsModel();
     if (!isElevenLabsV4Model(m) && !isElevenLabsV3Model(m)) return '';
+    if (channel === 'asmr') {
+      return `
+
+### ASMR 贴耳语气（念的时候用）
+这是近麦低语 ASMR，请在 <语音> 里自然穿插少量贴耳语气标签：优先用 [whispers]、[softly]、[close to mic]、[low, warm voice]、[exhales softly]、[short pause]、[long pause]、[soft laugh]${isElevenLabsV4Model(m) ? '，也可以用贴合句意的细腻英文提示（如 [quiet, teasing whisper]、[slow, gentle murmur]）' : ''}。
+- 标签只放在 <语音> 里面（字幕里不要），每段 1–2 个，留白比说话重要。
+- 声音始终轻、近、慢，绝不要喊叫、大笑、惊呼或急促连读。`;
+    }
     return `
 
 ### 语气（念的时候用）
@@ -403,7 +415,7 @@ ${ch.task}${topic.trim() ? `\n{{user}} 今晚点了个题：「${topic.trim().sl
 第一行写一个短标题（10 字以内），空一行后写正文。不要用 Markdown 符号。${voiceLang ? `
 
 ### 双语
-真正念出来的是${voiceLanguagePromptLabel(voiceLang)}。每一段先写中文（给 ta 看的字幕），紧接着换行写 <语音>这一段的${voiceLanguagePromptLabel(voiceLang)}说法</语音>。外语要自然口语，像你本人在说，不要机翻味；中文和外语意思一致。每段只有一个 <语音> 标签。` : ''}${radioToneGuide()}`, '开始吧。', `深夜点播·${ch.name}`, voiceLang ? 9000 : 5000);
+真正念出来的是${voiceLanguagePromptLabel(voiceLang)}。每一段先写中文（给 ta 看的字幕），紧接着换行写 <语音>这一段的${voiceLanguagePromptLabel(voiceLang)}说法</语音>。外语要自然口语，像你本人在说，不要机翻味；中文和外语意思一致。每段只有一个 <语音> 标签。` : ''}${radioToneGuide(channel)}`, '开始吧。', `深夜点播·${ch.name}`, voiceLang ? 9000 : 5000);
   const lines = text.replace(/^#+\s*/gm, '').replace(/\*\*/g, '').trim().split('\n');
   const title = (lines.shift() || ch.name).replace(/^标题[:：]\s*/, '').trim().slice(0, 30);
   const piece: RadioPiece = { id: uid('rd'), charId: char.id, channel, title, text: lines.join('\n').trim(), createdAt: Date.now(), ...(voiceLang ? { voiceLang } : {}) };
