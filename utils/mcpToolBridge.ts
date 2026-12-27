@@ -44,6 +44,21 @@ export type ResolvedMcpTool = McpResolvedToolCore<McpServerConfig>;
 export type FakedMcpCall = FakedMcpCallCore<McpServerConfig>;
 
 /**
+ * 个人二改：App 内已内置完整音乐播放器（LX 音源 + 推歌 + 控歌 + 一起听），
+ * 默认屏蔽外部 MCP 里重复的音乐/推歌/歌单工具，省 token 也避免角色调错地方。
+ */
+const LS_HIDE_MCP_MUSIC = 'sully_mcp_hide_music_v1';
+const MCP_MUSIC_TOOL_RE = /(?:^|[_-])(music|song|songs|playlist|lyric|lyrics|audio_share|play_song|recommend_song|share_music|share_song)(?:$|[_-])/i;
+const isHiddenMcpMusicTool = (tool: McpToolDef): boolean => {
+    try {
+        if (localStorage.getItem(LS_HIDE_MCP_MUSIC) === '0') return false;
+    } catch { /* ignore */ }
+    const name = String(tool?.name || '');
+    const desc = String(tool?.description || '');
+    return MCP_MUSIC_TOOL_RE.test(name) || /点歌|推歌|分享音乐|分享歌曲|获取歌单|播放音乐|网易云歌单/.test(desc);
+};
+
+/**
  * 聚合启用服务器的工具，返回 OpenAI 工具数组 + 暴露名→真实工具 的映射。
  * 暴露名（含重名前缀、非法字符替换）统一由 mcpFireCore.buildMcpNameMap 算，
  * 保证前台聊天和 amsg worker 后台 fire 看到的是同一套工具名。
@@ -54,6 +69,10 @@ export const buildMcpOpenAITools = (charId?: string): { tools: OpenAIMcpTool[]; 
     const resolve: Map<string, ResolvedMcpTool> = buildMcpNameMap(servers);
     const tools: OpenAIMcpTool[] = [];
     for (const [exposed, { server, tool }] of resolve) {
+        if (isHiddenMcpMusicTool(tool)) {
+            resolve.delete(exposed);
+            continue;
+        }
         tools.push({
             type: 'function',
             function: {
@@ -83,9 +102,10 @@ export const buildMcpSystemBlock = (userName: string = '用户', charId?: string
     const servers = getEnabledMcpServers(charId);
     if (!servers.length) return '';
     const lines = servers.map(s => {
-        const names = (s.tools || []).map(t => t.name).join('、');
-        return `- ${s.name}: ${names}`;
-    });
+        const names = (s.tools || []).filter(t => !isHiddenMcpMusicTool(t)).map(t => t.name).join('、');
+        return names ? `- ${s.name}: ${names}` : '';
+    }).filter(Boolean);
+    if (!lines.length) return '';
     return `
 
 ---

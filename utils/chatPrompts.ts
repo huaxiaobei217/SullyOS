@@ -665,7 +665,7 @@ ${groupLogStr}\n`;
             if (songPickBlock) volatileState += `\n${songPickBlock}\n`;
             if (!forFirePack) {
                 const snap = loadMusicPlaybackSnapshot();
-                const ctrlBlock = buildMusicControlBlock(char, userProfile.name, lastUserText, { playing: !!snap?.playing, song: snap?.current ? { name: snap.current.name, artists: snap.current.artists } : null });
+                const ctrlBlock = buildMusicControlBlock(char, userProfile.name, lastUserText, { playing: !!snap?.playing, song: snap?.current ? { name: snap.current.name, artists: snap.current.artists } : null }, !!songPickBlock);
                 if (ctrlBlock) volatileState += `\n${ctrlBlock}\n`;
             }
             // 你最近在循环什么、你们一起听了多久：聊到歌或者他手边有歌时才带上

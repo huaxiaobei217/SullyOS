@@ -1201,6 +1201,29 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             toast(`${who}切了一首${s ? `：《${s.name}》` : ''}`, 'info');
             return done({ ok: true, action: 'next', song: s });
           }
+          if (d.action === 'prev') {
+            if (!queueRef.current.length) return done({ ok: false, action: 'prev', reason: 'empty' });
+            prevSong();
+            await new Promise(r => setTimeout(r, 900));
+            const s = ctrlStateRef.current.current;
+            toast(`${who}切回了上一首${s ? `：《${s.name}》` : ''}`, 'info');
+            return done({ ok: true, action: 'prev', song: s });
+          }
+          if (d.action === 'timer') {
+            const raw = String(d.query || '').trim().toLowerCase();
+            if (!raw || raw === 'off' || raw === '0' || raw === '取消') {
+              setSleepTimer(null);
+              toast(`${who}取消了定时关闭`, 'info');
+            } else if (raw === 'song' || raw === '播完') {
+              setSleepTimer('song');
+              toast(`${who}设好了：播完这首停`, 'info');
+            } else {
+              const mins = Math.max(1, Math.min(240, Math.round(Number(raw) || 30)));
+              setSleepTimer(mins);
+              toast(`${who}帮你定了 ${mins} 分钟后渐弱关闭`, 'info');
+            }
+            return done({ ok: true, action: 'timer', song: ctrlStateRef.current.current });
+          }
           // play
           let song: Song | null = d.song ? { ...(d.song as Song) } : null;
           if (!song && d.query) {
@@ -1226,7 +1249,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
     window.addEventListener('sully:char-music-control', onCtrl);
     return () => window.removeEventListener('sully:char-music-control', onCtrl);
-  }, [playSong, nextSong, togglePlay, addListeningPartner, toast]);
+  }, [playSong, nextSong, prevSong, setSleepTimer, togglePlay, addListeningPartner, toast]);
 
   // 把整组 musicHooks 写到模块级 slot — useChatAI 和 activeMsgRuntime 都从这里取.
   // current / addListeningPartner 变化时刷新闭包, 保证读到的是最新 React state.
