@@ -30,6 +30,7 @@ import { getElevenLabsVoiceActingGuide } from './elevenLabsTts';
 import { isElevenLabsV4Model } from './elevenLabsModels';
 import { selectCharacterContextMessages } from './chatContextRange';
 import { buildCharacterResponsePrinciples } from './characterResponsePrinciples';
+import { fitChatImagesToBudget } from './chatImageBudget';
 
 /** Adapted from story preset character-polyphony / evidence-gate / user-agency.
  * In-person companionship permits a small beat; it does not require plot escalation.
@@ -758,7 +759,8 @@ ${extraBlock ? `\n${extraBlock}` : ''}${isObserveOn(char) ? `\n${buildObserveBlo
             input.useVisionDescriptions === true,
         );
 
-        const conversation = [...historyMsgs, { role: 'user', content: userText }];
+        // 历史图片按私聊同一预算（12 MB）收口，避免图多的角色一进见面就请求体过大闪退
+        const conversation = await fitChatImagesToBudget([...historyMsgs, { role: 'user', content: userText }]);
 
         const dateTimeOn = isDateTimeAwarenessOn(char);
         // 向量召回挂到 char.memoryPalaceInjection，buildCoreContext 会读取

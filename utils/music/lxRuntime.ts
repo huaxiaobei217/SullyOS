@@ -10,7 +10,35 @@
  * 以及 musicUrl 动作。lx.utils 里的加解密暂不支持（需要时再补）。
  */
 
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { resolveMusicWorkerUrl, loadMusicCfgStandalone } from '../../context/MusicContext';
+
+interface LxProxyResponse {
+  statusCode: number;
+  headers: Record<string, string>;
+  body: string;
+}
+
+interface AppShellLxPlugin {
+  lxRequest(options: {
+    url: string;
+    method: string;
+    headers: Record<string, string>;
+    body?: string;
+    timeout?: number;
+  }): Promise<LxProxyResponse>;
+}
+
+const AppShellLx = registerPlugin<AppShellLxPlugin>('AppShell');
+
+const isIpBlockedBody = (statusCode: number, body: string): boolean =>
+  statusCode === 403 && /此\s*IP\s*已被封禁|IP.*banned|blocked/i.test(String(body || ''));
+
+const shouldTrySameOriginApi = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname;
+  return /^https?:$/.test(window.location.protocol) && host !== 'localhost' && host !== '127.0.0.1';
+};
 
 export type LxSource = 'wy' | 'kg' | 'kw' | 'tx' | 'mg';
 export type LxQuality = '128k' | '320k' | 'flac' | 'flac24bit' | 'hires';
@@ -195,22 +223,100 @@ export class LxRuntime {
     } else if (m.t === 'request') {
       const reply = (data: any) => this.worker?.postMessage({ t: 'response', id: m.id, ...data });
       try {
-        const base = this.proxyBase || resolveMusicWorkerUrl(loadMusicCfgStandalone());
         const o = m.options || {};
+        const reqMethod = String(o.method || 'GET').toUpperCase();
+        const reqHeaders: Record<string, string> = {};
+        for (const [k, v] of Object.entries(o.headers || {})) {
+          if (v != null) reqHeaders[k] = String(v);
+        }
+        const reqBody =
+          o.body != null
+            ? typeof o.body === 'string'
+              ? o.body
+              : JSON.stringify(o.body)
+            : o.form
+              ? new URLSearchParams(o.form).toString()
+              : undefined;
+        const reqTimeout = o.timeout ? Number(o.timeout) : 15000;
+
+        // 1) APK 原生 HTTP 直连：走手机本机 IP，彻底绕开 Cloudflare Worker 出口被封和 CORS。
+        let nativeAttempted = false;
+        let nativeError = '';
+        if (Capacitor.isNativePlatform()) {
+          nativeAttempted = true;
+          try {
+            const resp = await AppShellLx.lxRequest({
+              url: String(m.url || ''),
+              method: reqMethod,
+              headers: reqHeaders,
+              ...(reqBody !== undefined ? { body: reqBody } : {}),
+              timeout: reqTimeout,
+            });
+            if (resp && typeof resp.statusCode === 'number') {
+              reply({ resp });
+              return;
+            }
+          } catch (e: any) {
+            nativeError = String(e?.message || e || '');
+            // 旧安装包没有 lxRequest 方法时继续走下面兜底通道
+            if (!/not implemented|unimplemented|method.*not found/i.test(nativeError)) {
+              console.warn('[lx] native lxRequest failed, falling back:', nativeError);
+            }
+          }
+        }
+
+        // 2) 同域 Vercel Serverless 函数 /api/lx/request（网页端和旧 APK 优先走这里，避开被封的 Cloudflare Worker IP）
+        let lastResp: LxProxyResponse | null = null;
+        let lastError = nativeError;
+        const payload = JSON.stringify({
+          url: m.url,
+          method: reqMethod,
+          headers: reqHeaders,
+          body: reqBody,
+          timeout: reqTimeout,
+        });
+
+        if (shouldTrySameOriginApi()) {
+          try {
+            const res = await fetch('/api/lx/request', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: payload,
+            });
+            const j = await res.json().catch(() => null);
+            if (res.ok && j && !j.error && typeof j.statusCode === 'number') {
+              if (!isIpBlockedBody(j.statusCode, j.body)) {
+                reply({ resp: j });
+                return;
+              }
+              lastResp = j;
+            } else if (res.status !== 404 && res.status !== 405) {
+              lastError = j?.error || `Vercel 代理失败 HTTP ${res.status}`;
+            }
+          } catch (e: any) {
+            lastError = String(e?.message || e || '');
+          }
+        }
+
+        // 3) 兜底：用户自定义的 Cloudflare Worker /lx/request
+        const base = this.proxyBase || resolveMusicWorkerUrl(loadMusicCfgStandalone());
         const res = await fetch(`${base}/lx/request`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            url: m.url, method: o.method || 'GET', headers: o.headers || {},
-            body: o.body ?? (o.form ? new URLSearchParams(o.form).toString() : undefined),
-            timeout: o.timeout,
-          }),
+          body: payload,
         });
         const j = await res.json().catch(() => null);
         if (!res.ok || !j || j.error) {
+          if (lastResp) {
+            reply({ resp: lastResp });
+            return;
+          }
           const hint = (res.status === 404 || res.status === 405) ? '（你的代理 Worker 还没有 /lx/request，需要重新部署最新的 worker/index.js）' : '';
-          reply({ error: (j?.error || `代理请求失败 HTTP ${res.status}`) + hint });
+          reply({ error: (j?.error || lastError || `代理请求失败 HTTP ${res.status}`) + hint });
           return;
+        }
+        if (isIpBlockedBody(j.statusCode, j.body) && nativeAttempted) {
+          console.warn('[lx] proxy IP is blocked; reinstall latest APK to enable native direct lxRequest');
         }
         reply({ resp: j });
       } catch (e: any) {

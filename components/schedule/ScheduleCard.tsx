@@ -210,14 +210,15 @@ export const ScheduleCardView: React.FC<ScheduleCardProps & {theme:OSTheme;previ
                             {charTzName}
                         </span>
                     )}
-                    {!compact && onReroll && (
+                    {onReroll && (
                         <button
                             onClick={onReroll}
                             disabled={isGenerating}
+                            title="重新生成今日日程"
                             className="text-[10px] font-bold px-2 py-0.5 rounded-full border transition-all active:scale-95 disabled:opacity-30"
                             style={{ background: accentBg, borderColor: palette.line }}
                         >
-                            {isGenerating ? '生成中...' : '↻ 重新生成'}
+                            {isGenerating ? '生成中...' : compact ? '↻ 重生' : '↻ 重新生成'}
                         </button>
                     )}
                 </div>

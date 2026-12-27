@@ -6,6 +6,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Microphone, SpeakerHigh, SpeakerSlash, PhoneDisconnect, Translate, Gear, Clock, CaretLeft, CaretRight, Phone, VideoCamera, VideoCameraSlash, Cube, FolderOpen, FileZip, Moon, Sun, Check, ArrowsClockwise } from '@phosphor-icons/react';
 import { useOS } from '../context/OSContext';
 import { extractContent, safeFetchJson } from '../utils/safeApi';
+import { fitChatImagesToBudget } from '../utils/chatImageBudget';
+import { mergeCallAudioBlobs } from '../utils/callAudioMerge';
 import { minimaxFetch } from '../utils/minimaxEndpoint';
 import { resolveMiniMaxApiKey } from '../utils/minimaxApiKey';
 import { getCachedTts, saveCachedTts } from '../utils/ttsCache';
@@ -1851,7 +1853,8 @@ const CallApp: React.FC = () => {
       : input;
     const taggedInput = `[${new Date().toLocaleString('zh-CN')}] [通话] ${inputWithTouch}`;
     const finalInput = timeGapHint ? `${taggedInput}\n\n${timeGapHint}` : taggedInput;
-    return [...apiMessages, { role: 'user', content: finalInput }];
+    // 历史图片按私聊同一预算收口：不收的话上下文里每张图都转成 base64 进请求体，图多的角色一接通易闪退。
+    return fitChatImagesToBudget([...apiMessages, { role: 'user', content: finalInput }]);
   };
   const getAllowedModelActions = (): Array<{
     id: string;
@@ -2491,8 +2494,16 @@ ${sentencePlan}`;
     }
     setReplayBusy('');
     if (!blobs.length) { addToast('这通电话还没有可用的语音', 'info'); return; }
-    const stamp = record.createdAt.replace(/[^\d]/g, '').slice(0, 12) || String(Date.now());
-    await shareOrDownloadBlob({ blob: new Blob(blobs, { type: 'audio/mpeg' }), fileName: `${record.characterName}-通话-${stamp}.mp3`, shareTitle: `和${record.characterName}的通话`, preferDownloadOnWeb: true });
+    setReplayBusy('正在合并语音…');
+    try {
+      const merged = await mergeCallAudioBlobs(blobs, 300);
+      const stamp = record.createdAt.replace(/[^\d]/g, '').slice(0, 12) || String(Date.now());
+      await shareOrDownloadBlob({ blob: merged.blob, fileName: `${record.characterName}-通话-${stamp}.${merged.ext}`, shareTitle: `和${record.characterName}的通话`, preferDownloadOnWeb: true });
+    } catch (e: any) {
+      addToast(e?.message || '合并语音失败', 'error');
+    } finally {
+      setReplayBusy('');
+    }
   };
   const downloadRecordText = async (record: CallRecord) => {
     const lines = [`和${record.characterName}的通话 · ${record.createdAt} · ${formatDuration(record.durationSec)}`, ''];

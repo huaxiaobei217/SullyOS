@@ -26,6 +26,7 @@ import { buildVocabBlock } from './shelfVocab';
 import { buildOldLedgerBlock } from './oldLedger';
 import {secretNoteContext} from './secretNote';
 import { buildCharacterResponsePrinciples } from './characterResponsePrinciples';
+import { getGlobalCustomPromptText } from './stPreset';
 import { expandHomeContextHistory } from './homeContextSegments';
 import { hasReliableMessageTimestamp, protectPendingChatTurn } from './storyTheaterTimeline';
 import { sarPublicContext } from './vrWorld/kanataPublicContext';
@@ -1172,7 +1173,11 @@ ${voiceActingGuide()}`;
         }
 
         // Shared with in-person interaction; keep this after chat-specific mode instructions.
-        const recencyTail = buildCharacterResponsePrinciples(char.name, userProfile.name);
+        const globalCustomPrompt = getGlobalCustomPromptText();
+        const baseRecencyTail = buildCharacterResponsePrinciples(char.name, userProfile.name);
+        const recencyTail = globalCustomPrompt
+            ? `${baseRecencyTail}\n\n${globalCustomPrompt}`
+            : baseRecencyTail;
 
         const perfTotal = Math.round(performance.now() - perfT0);
         const timingStr = Object.entries(timings)

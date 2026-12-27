@@ -528,6 +528,9 @@ const DrawApp: React.FC = () => {
                 </span>
               </div>
               <textarea value={work.prompt} onChange={e => setWork(w => ({ ...w, prompt: e.target.value }))} rows={4} placeholder="英文 tag，逗号分隔；画风的画师串和固定 tag 会自己加" className={inputCls} style={inputSty} />
+              <div className="mt-1 flex justify-end text-[10px]" style={{ color: work.prompt.length > 1800 ? C.warn : C.faint }}>
+                {work.prompt.length} 字符{work.prompt.length > 1800 ? '（偏长，可能被截断）' : ''}
+              </div>
             </div>
             <Field label="负面"><textarea value={work.negative} onChange={e => setWork(w => ({ ...w, negative: e.target.value }))} rows={2} placeholder="画风的固定负面会自己加" className={inputCls} style={inputSty} /></Field>
 

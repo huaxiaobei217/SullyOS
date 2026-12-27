@@ -64,6 +64,7 @@ import ClaudeBackupRow from '../components/settings/ClaudeBackupRow';
 import VoiceGainPanel from '../components/settings/VoiceGainPanel';
 import AndroidImmersivePanel from '../components/settings/AndroidImmersivePanel';
 import NaiSettingsPanel from '../components/settings/NaiSettingsPanel';
+import GlobalPromptPanel from '../components/settings/GlobalPromptPanel';
 import { DB } from '../utils/db';
 import { getBackupReminderState, setBackupReminderIntervalDays, daysSinceLastBackup, BACKUP_REMINDER_MIN_DAYS, BACKUP_REMINDER_MAX_DAYS } from '../utils/backupReminder';
 import {
@@ -2178,6 +2179,7 @@ const Settings: React.FC = () => {
         <NewsTastePanel />
         <NoahBackupPanel />
         <NaiSettingsPanel />
+        <GlobalPromptPanel />
 
         <NavigationBallSettings characters={characters} loadWorlds={() => DB.getWorlds()} />
         {/* 外观救急入口统一放在设置顶部，无需进入已被错误 CSS 遮住的聊天或日记。 */}

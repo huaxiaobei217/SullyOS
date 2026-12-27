@@ -38,6 +38,7 @@ export enum AppID {
   Shelf = 'shelf',
   Exam = 'exam', // 考公陪练 — 知识点、刷题、错题拆解复习、申论批改（个人二改）
   Draw = 'draw', // 绘图 — NovelAI 工作台 + 参考图 + 小助手 + 相册（个人二改，搬 ST-iPhonie）
+  SideStory = 'side_story', // 番外小剧场 — 支持酒馆预设 JSON 导入与可选全局附加提示词（个人二改）
   Ledger = 'ledger', // 账本 — 只记账：月概览/预算/明细/分析，他代记的也在，他能帮你看看（个人二改）
   Body = 'body', // 身体 — 手环数据（截图识别 / 手动记），他心里有数（个人二改） // 书影架 — 一起看书：导入 TXT/EPUB，他批注你读过的地方，伴读吐槽（个人二改）
   Footnote = 'footnote', // 页脚 — 书影批注墙 / 快问快答转盘 / 深夜点播机（个人二改）

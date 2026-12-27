@@ -12,6 +12,8 @@ import { shouldShowAnniversaryGift, markAnniversaryGiftSeen } from '../utils/ann
 import React, { useState, useEffect, useMemo, useRef, Suspense } from 'react';
 import { IMPORT_IN_PROGRESS_KEY, useOS } from '../context/OSContext';
 import StatusBar from './os/StatusBar';
+import FriendFeedNotification from './os/FriendFeedNotification';
+import OptionalOverlayBoundary from './os/OptionalOverlayBoundary';
 import { SARModuleMonitor } from './sar/SARModuleMonitor';
 import Launcher from '../apps/Launcher';
 import CompanionLockChrome from './os/CompanionLockChrome';
@@ -42,7 +44,6 @@ const ScheduleApp = lazyApp(() => import('../apps/ScheduleApp'));
 const RoomApp = lazyApp(() => import('../apps/RoomApp'));
 const CheckPhone = lazyApp(() => import('../apps/CheckPhone'));
 const FriendFeedApp = lazyApp(() => import('../apps/FriendFeedApp'));
-const FriendFeedNotification = React.lazy(() => import('./os/FriendFeedNotification'));
 const SocialApp = lazyApp(() => import('../apps/SocialApp'));
 const StudyApp = lazyApp(() => import('../apps/StudyApp'));
 const FAQApp = lazyApp(() => import('../apps/FAQApp'));
@@ -68,6 +69,7 @@ const ShelfApp = lazyApp(() => import('../apps/ShelfApp'));
 const BodyApp = lazyApp(() => import('../apps/BodyApp'));
 const LedgerApp = lazyApp(() => import('../apps/LedgerApp'));
 const DrawApp = lazyApp(() => import('../apps/DrawApp'));
+const SideStoryApp = lazyApp(() => import('../apps/SideStoryApp'));
 const ExamApp = lazyApp(() => import('../apps/ExamApp'));
 const VRWorldApp = lazyApp(() => import('../apps/VRWorldApp'));
 const WorldHomeApp = lazyApp(() => import('../apps/WorldHomeApp'));
@@ -103,7 +105,7 @@ const APP_BY_ID: Partial<Record<AppID, PreloadableLazy>> = {
   [AppID.XhsFreeRoam]: XhsFreeRoamApp, [AppID.Browser]: BrowserApp, [AppID.Songwriting]: SongwritingApp,
   [AppID.Music]: MusicApp, [AppID.Call]: CallApp, [AppID.VoiceDesigner]: VoiceDesignerApp,
   [AppID.Guidebook]: GuidebookApp, [AppID.LifeSim]: LifeSimApp, [AppID.MemoryPalace]: MemoryPalaceApp,
-  [AppID.Handbook]: HandbookApp, [AppID.QQBridge]: QQBridge, [AppID.HotNews]: HotNewsApp, [AppID.Footnote]: FootnoteApp, [AppID.Shelf]: ShelfApp, [AppID.Body]: BodyApp, [AppID.Ledger]: LedgerApp, [AppID.Draw]: DrawApp, [AppID.Exam]: ExamApp,
+  [AppID.Handbook]: HandbookApp, [AppID.QQBridge]: QQBridge, [AppID.HotNews]: HotNewsApp, [AppID.Footnote]: FootnoteApp, [AppID.Shelf]: ShelfApp, [AppID.Body]: BodyApp, [AppID.Ledger]: LedgerApp, [AppID.Draw]: DrawApp, [AppID.SideStory]: SideStoryApp, [AppID.Exam]: ExamApp,
   [AppID.VRWorld]: VRWorldApp, [AppID.CharCreatorDev]: CharCreatorDevApp, [AppID.SpecialMoments]: SpecialMomentsApp,
   [AppID.WorldHome]: WorldHomeApp,
 };
@@ -1041,6 +1043,7 @@ const PhoneShell: React.FC = () => {
       case AppID.Body: return <BodyApp />;
       case AppID.Ledger: return <LedgerApp />;
       case AppID.Draw: return <DrawApp />;
+      case AppID.SideStory: return <SideStoryApp />;
       case AppID.Exam: return <ExamApp />;
       case AppID.SpecialMoments: return <SpecialMomentsApp />;
       case AppID.VRWorld: return <VRWorldApp />;
@@ -1130,7 +1133,11 @@ const PhoneShell: React.FC = () => {
           <NowPlayingSync />
           <ListenTogetherWatcher />
           <NavigationBall />
-          {isDataLoaded&&!isLocked&&<Suspense fallback={null}><FriendFeedNotification/></Suspense>}
+          {isDataLoaded && !isLocked && (
+            <OptionalOverlayBoundary>
+              <FriendFeedNotification />
+            </OptionalOverlayBoundary>
+          )}
           {!isLocked && <SARModuleMonitor />}
 
           {/* Overlays: 人格模拟生成全局指示条 */}
