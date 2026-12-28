@@ -179,6 +179,54 @@ const cloneResponseWithHeaders = (res: Response, extra: Record<string, string>):
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 };
 
+const URL_FETCH_ERROR_RE = /Cannot fetch content from the provided URL|URL_ERROR/i;
+
+/**
+ * 清理 Vertex 无法抓取的图片链接：
+ * - mode = 'invalid'：只替换非 data:/http(s): 的无效链接（blob:/blobref:/空串等）
+ * - mode = 'external'：把所有外链 http(s):// 图片也替换成文字占位（保留内联 data:image base64）
+ */
+export const stripBadImageUrlsForVertex = (
+  bodyStr: string,
+  mode: 'invalid' | 'external' = 'invalid',
+): { body: string; stripped: number } => {
+  let stripped = 0;
+  try {
+    const j = JSON.parse(bodyStr);
+    if (!Array.isArray(j?.messages)) return { body: bodyStr, stripped: 0 };
+    for (const msg of j.messages) {
+      if (!Array.isArray(msg?.content)) continue;
+      const nextParts: any[] = [];
+      for (const part of msg.content) {
+        const url = part?.type === 'image_url' ? String(part?.image_url?.url ?? '').trim() : null;
+        if (url === null) {
+          nextParts.push(part);
+          continue;
+        }
+        const isData = /^data:image\//i.test(url);
+        const isHttp = /^https?:\/\//i.test(url);
+        const shouldStrip =
+          mode === 'external'
+            ? !isData
+            : (!isData && !isHttp);
+        if (shouldStrip) {
+          stripped += 1;
+          nextParts.push({
+            type: 'text',
+            text: mode === 'external' ? '[图片（原外链无法被 Google 读取，已跳过）]' : '[图片（无效本地链接，已跳过）]',
+          });
+        } else {
+          nextParts.push(part);
+        }
+      }
+      if (stripped > 0) msg.content = nextParts;
+    }
+    return stripped > 0 ? { body: JSON.stringify(j), stripped } : { body: bodyStr, stripped: 0 };
+  } catch {
+    return { body: bodyStr, stripped: 0 };
+  }
+};
+
 export const loadVertexStore = (): VertexStore | null => {
   try {
     const raw = localStorage.getItem(VERTEX_STORE_KEY);
@@ -383,29 +431,57 @@ export async function fetchVertex(resource: RequestInfo | URL, init: RequestInit
       if (changed) body = JSON.stringify(j);
     } catch { /* 非 JSON 原样发 */ }
   }
+  // 预清洗：去掉 Vertex 绝对读不了的无效本地图片链接（blob:/blobref:/空串），保留 data: 和合法 http(s):
+  if (method === 'POST' && typeof body === 'string') {
+    const pre = stripBadImageUrlsForVertex(body, 'invalid');
+    if (pre.stripped > 0) {
+      body = pre.body;
+      console.warn(`[vertex] pre-stripped ${pre.stripped} invalid image_url(s)`);
+    }
+  }
   const targetUrl = typeof resource === 'string' ? resource : resource instanceof URL ? resource.href : resource.url;
   const isChatCall = method === 'POST' && /\/chat\/completions\/?$/.test(new URL(targetUrl).pathname);
   if (!isChatCall) {
     return transport(targetUrl, { ...init, method, headers, body });
   }
 
-  // 429 自动换区：借鉴 vertex-streaming-anti-truncation 的思路，遇到 429 还没开始生成时，
-  // 按 Retry-After（至少 1s）等待后自动切到备用区域重发（如 global → us → eu → asia-southeast1）。
+  // 429 自动换区 + 400 外链图片抓取失败自动兜底：
+  // 1) 遇到 400 且提示 Cannot fetch content from the provided URL / URL_ERROR 时，
+  //    说明历史消息里混进了 Google 抓不到的外链表情/图片；自动把外链图片换成文字占位（保留内联 base64）后重发一次。
+  // 2) 遇到 429 时，按 Retry-After（至少 1s）等待后自动切到备用区域重发。
   const store = loadVertexStore();
   const primaryLoc = extractLocationFromVertexUrl(targetUrl);
   const plan = buildVertexLocationPlan(primaryLoc, modelName, store);
   const tried: string[] = [];
+  let strippedExternalOnce = false;
+  let activeBody = body;
 
   for (let i = 0; i < plan.length; i++) {
     const loc = plan[i];
     tried.push(loc);
     const attemptUrl = loc === primaryLoc ? targetUrl : rewriteVertexUrlLocation(targetUrl, loc);
-    const res = await transport(attemptUrl, { ...init, method, headers, body });
+    let res = await transport(attemptUrl, { ...init, method, headers, body: activeBody });
+
+    if (res.status === 400 && !strippedExternalOnce && typeof activeBody === 'string') {
+      const errText = await res.clone().text().catch(() => '');
+      if (URL_FETCH_ERROR_RE.test(errText)) {
+        const cleaned = stripBadImageUrlsForVertex(activeBody, 'external');
+        if (cleaned.stripped > 0) {
+          strippedExternalOnce = true;
+          activeBody = cleaned.body;
+          console.warn(`[vertex] 400 URL_ERROR, stripped ${cleaned.stripped} external image_url(s) and retrying`);
+          try { await res.body?.cancel(); } catch { /* ignore */ }
+          res = await transport(attemptUrl, { ...init, method, headers, body: activeBody });
+        }
+      }
+    }
+
     if (res.status !== 429) {
       if (i > 0) console.info(`[vertex] 429 换区成功：${tried.slice(0, -1).join(' → ')} 改走 ${loc}`);
       return cloneResponseWithHeaders(res, {
         'x-sully-vertex-location': loc,
         ...(i > 0 ? { 'x-sully-vertex-failover-from': tried.slice(0, -1).join(',') } : {}),
+        ...(strippedExternalOnce ? { 'x-sully-vertex-stripped-urls': '1' } : {}),
       });
     }
     const isLast = i >= plan.length - 1;
@@ -421,5 +497,5 @@ export async function fetchVertex(resource: RequestInfo | URL, init: RequestInit
     try { await res.body?.cancel(); } catch { /* ignore */ }
     await sleepWithAbort(delay, init?.signal);
   }
-  return transport(targetUrl, { ...init, method, headers, body });
+  return transport(targetUrl, { ...init, method, headers, body: activeBody });
 }
