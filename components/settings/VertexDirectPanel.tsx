@@ -1,11 +1,13 @@
 /**
- * 设置页 · Vertex 直连（默认折叠的低调入口）。
- * 导入服务账号 JSON → 只存本机 → 一键把当前 API 设置切到 Vertex。详见 utils/vertexDirect.ts。
+ * 设置页 · Vertex 直连。
+ * - 已导入服务账号时显示成与原版一致的设置卡片头（不再藏在超小灰字里），方便随时改区域/测连接/拉模型；
+ * - 测试连接直接走 fetchVertex（自动换真 token + 触发 429 自动换区重试 + 展示实际响应区域）。
  */
 import React, { useRef, useState } from 'react';
 import {
   loadVertexStore, saveVertexStore, parseServiceAccount, vertexBaseUrl,
-  getVertexAccessToken, VERTEX_PLACEHOLDER_KEY, rememberVertexModel, loadExtraModels, pullVertexModels,
+  getVertexAccessToken, VERTEX_PLACEHOLDER_KEY, rememberVertexModel,
+  loadExtraModels, curatedVertexModels, pullVertexModelsWithStatus, fetchVertex,
 } from '../../utils/vertexDirect';
 
 const LOCATIONS = ['global', 'us', 'eu', 'europe-west2', 'asia-southeast1', 'us-central1', 'us-east5', 'europe-west1', 'asia-northeast1'];
@@ -23,14 +25,22 @@ const VertexDirectPanel: React.FC<{
   const [testModel, setTestModel] = useState(() => loadExtraModels()[0] || 'google/gemini-4-argon');
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
-  const [models, setModels] = useState<string[]>(() => loadExtraModels());
+  const [models, setModels] = useState<string[]>(() => Array.from(new Set([...loadExtraModels(), ...curatedVertexModels()])));
   const [pulling, setPulling] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
   const pull = async () => {
     setPulling(true);
-    try { setModels(await pullVertexModels()); } catch (e: any) { setStatus(`拉取失败：${e?.message || e}`); }
-    setPulling(false);
+    try {
+      const res = await pullVertexModelsWithStatus();
+      setModels(res.models);
+      if (res.note) setStatus(res.note);
+    } catch (e: any) {
+      setStatus(`拉取失败：${e?.message || e}`);
+    } finally {
+      setPulling(false);
+    }
   };
-  const fileRef = useRef<HTMLInputElement>(null);
 
   const onFile = async (f?: File) => {
     if (!f) return;
@@ -70,35 +80,52 @@ const VertexDirectPanel: React.FC<{
 
   const test = async () => {
     if (!store) return;
+    const model = testModel.trim() || 'google/gemini-4-argon';
     setBusy(true);
     setStatus('① 正在本机签名、向 Google 换 token…');
     try {
       await getVertexAccessToken();
-      setStatus('① 换 token 成功\n② 正在请求模型…');
-      const res = await fetch(`${vertexBaseUrl(store.sa.project_id, location)}/chat/completions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${VERTEX_PLACEHOLDER_KEY}` },
-        body: JSON.stringify({ model: testModel.trim(), messages: [{ role: 'user', content: '用一句话说你好' }], max_tokens: 2000 }),
-      });
+      setStatus(`① 换 token 成功\n② 正在请求 ${model}（首选 ${location}，支持 429 自动换区）…`);
+      // 直接走 fetchVertex，确保 token 替换、429 换区重试、400 URL_ERROR 兜底全部生效
+      const res = await fetchVertex(
+        `${vertexBaseUrl(store.sa.project_id, location)}/chat/completions`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${VERTEX_PLACEHOLDER_KEY}` },
+          body: JSON.stringify({ model, messages: [{ role: 'user', content: '用一句话说你好' }], max_tokens: 128 }),
+        },
+        fetch,
+      );
+      const usedLoc = res.headers.get('x-sully-vertex-location') || location;
+      const fromLocs = res.headers.get('x-sully-vertex-failover-from');
+      const triedLocs = res.headers.get('x-sully-vertex-tried');
       const j = await res.json().catch(() => null);
       if (!res.ok) {
         const err = Array.isArray(j) ? j[0]?.error : j?.error;
-        throw new Error(err?.message || `HTTP ${res.status}`);
+        const extra = triedLocs ? `\n已尝试区域：${triedLocs.replace(/,/g, ' → ')}` : '';
+        throw new Error(`${err?.message || `HTTP ${res.status}`}${extra}`);
       }
-      const text = j?.choices?.[0]?.message?.content || '（空回复）';
-      rememberVertexModel(testModel);
-      setStatus(`连接成功 ✓\n${testModel}：${String(text).slice(0, 120)}`);
+      const msgObj = j?.choices?.[0]?.message;
+      const text = msgObj?.content || msgObj?.reasoning_content || '（空回复）';
+      rememberVertexModel(model);
+      const locNote = fromLocs
+        ? `（429 已自动从 ${fromLocs.replace(/,/g, ' → ')} 切到 ${usedLoc}）`
+        : `（区域：${usedLoc}）`;
+      setStatus(`✅ 连接成功 ${locNote}\n${model}：${String(text).slice(0, 120)}`);
     } catch (e: any) {
       const msg = String(e?.message || e);
-      setStatus(`失败：${msg}${/Failed to fetch|NetworkError|Load failed/i.test(msg) ? '\n（多半是浏览器拦了跨域请求，或网络连不上 Google）' : ''}`);
-    } finally { setBusy(false); }
+      setStatus(`❌ 失败：${msg}${/Failed to fetch|NetworkError|Load failed/i.test(msg) ? '\n（多半是网络连不上 Google，或代理拦截了请求）' : ''}`);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const apply = () => {
     if (!store) return;
-    rememberVertexModel(testModel);
-    onApply({ baseUrl: vertexBaseUrl(store.sa.project_id, location), apiKey: VERTEX_PLACEHOLDER_KEY, model: testModel.trim() || 'google/gemini-4-argon' });
-    setStatus('已填进当前 API 设置（地址 + 占位密钥 vertex-local + 模型）。可以在那里「拉取模型」换别的，也可以存成预设。');
+    const model = testModel.trim() || 'google/gemini-4-argon';
+    rememberVertexModel(model);
+    onApply({ baseUrl: vertexBaseUrl(store.sa.project_id, location), apiKey: VERTEX_PLACEHOLDER_KEY, model });
+    setStatus(`已填进当前 API 设置：区域 ${location} · 模型 ${model}。\n记得点上方「保存配置」生效（也可顺手存成预设）。`);
   };
 
   const remove = () => {
@@ -108,6 +135,21 @@ const VertexDirectPanel: React.FC<{
   };
 
   if (!open) {
+    if (store) {
+      return (
+        <section className="bg-white/60 rounded-2xl p-4 border border-slate-100">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold text-slate-600 tracking-wider">Vertex AI 直连</h2>
+              <p className="text-[11px] text-slate-400 mt-0.5 truncate">
+                {store.sa.project_id} · 主区域 {location}{fallbackOn ? `（429 备选：${[fb1, fb2].filter(Boolean).join('/') || '自动'}）` : ''}
+              </p>
+            </div>
+            <button onClick={() => setOpen(true)} className="text-[10px] text-slate-400 shrink-0">展开</button>
+          </div>
+        </section>
+      );
+    }
     return (
       <button onClick={() => setOpen(true)} className="w-full text-center text-[10px] text-slate-300 hover:text-slate-400 py-1 transition-colors">
         · Vertex 直连 ·
@@ -118,7 +160,7 @@ const VertexDirectPanel: React.FC<{
   return (
     <section className="bg-white/60 rounded-2xl p-4 border border-slate-100">
       <div className="flex items-center justify-between mb-2">
-        <h2 className="text-xs font-semibold text-slate-500">Vertex AI 直连（本机）</h2>
+        <h2 className="text-sm font-semibold text-slate-600 tracking-wider">Vertex AI 直连（本机）</h2>
         <button onClick={() => setOpen(false)} className="text-[10px] text-slate-400">收起</button>
       </div>
       <div className="text-[10px] text-slate-500 bg-slate-50 border border-slate-100 rounded-lg px-2.5 py-2 mb-3 leading-relaxed">
@@ -164,17 +206,16 @@ const VertexDirectPanel: React.FC<{
           </div>
           <div className="flex items-center justify-between mb-1">
             <label className="text-[10px] text-slate-500">模型（默认填上次用的）</label>
-            <button disabled={pulling} onClick={pull} className="text-[10px] text-indigo-500 disabled:opacity-50">{pulling ? '拉取中…' : '拉取模型'}</button>
+            <button disabled={pulling} onClick={pull} className="text-[10px] text-primary font-semibold disabled:opacity-50">{pulling ? '拉取中…' : '拉取模型'}</button>
           </div>
-          <input value={testModel} onChange={e => setTestModel(e.target.value)} className="w-full mb-1.5 px-2 py-1.5 rounded-lg border border-slate-200 text-xs" />
+          <input value={testModel} onChange={e => setTestModel(e.target.value)} className="w-full mb-1.5 px-2 py-1.5 rounded-lg border border-slate-200 text-xs font-mono" />
           {models.length > 0 && (
-            <div className="flex flex-wrap gap-1 mb-3 max-h-24 overflow-y-auto">
+            <div className="flex flex-wrap gap-1 mb-3 max-h-28 overflow-y-auto">
               {models.map(m => (
-                <button key={m} onClick={() => setTestModel(m)} className={`px-1.5 py-0.5 rounded-md text-[10px] border ${m === testModel ? 'bg-indigo-50 border-indigo-200 text-indigo-600' : 'bg-white border-slate-200 text-slate-500'}`}>{m.replace(/^google\//, '')}</button>
+                <button key={m} onClick={() => setTestModel(m)} className={`px-1.5 py-0.5 rounded-md text-[10px] border font-mono ${m === testModel ? 'bg-primary/10 border-primary/30 text-primary font-semibold' : 'bg-white border-slate-200 text-slate-500'}`}>{m.replace(/^google\//, '')}</button>
               ))}
             </div>
           )}
-          {models.length === 0 && <div className="mb-3" />}
           <div className="flex gap-2">
             <button disabled={busy} onClick={test} className="flex-1 py-2 rounded-xl text-xs font-bold bg-slate-100 text-slate-600 active:scale-95 disabled:opacity-50">{busy ? '测试中…' : '测试连接'}</button>
             <button onClick={apply} className="flex-1 py-2 rounded-xl text-xs font-bold bg-primary text-white active:scale-95">用到当前 API 设置</button>

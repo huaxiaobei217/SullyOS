@@ -1298,6 +1298,32 @@ const Settings: React.FC = () => {
     addToast(`已把「${preset.name}」填入识图 API；保存后生效`, 'info');
   };
 
+  const describeApiErr = (status: number | null, rawMsg = '') => {
+    if (status === 401) return 'Key 无效、已过期或格式不对（检查前后空格）';
+    if (status === 403) return '没有权限，或当前区域/IP 被拒绝';
+    if (status === 404) return '地址不对（可能缺了 /v1，或该中转不支持 /models）';
+    if (status === 429) return '触发限流 429（Vertex 会自动切备用区域；中转请稍后再试）';
+    if (status && status >= 500) return `上游服务报错 (HTTP ${status})`;
+    if (/Failed to fetch|NetworkError|Load failed/i.test(rawMsg)) return '连不上地址（可能是跨域 CORS 被拦、地址写错或代理/网络问题）';
+    return rawMsg ? rawMsg.slice(0, 120) : (status ? `HTTP ${status}` : '未知错误');
+  };
+
+  const fetchModelsWithFallback = async (baseUrl: string, apiKey: string) => {
+    const reqInit: RequestInit = {
+      method: 'GET',
+      headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+    };
+    let response = await fetchLlm(`${baseUrl}/models`, reqInit);
+    // 忘记填 /v1 时自动补一次 /v1/models 兜底
+    if ((response.status === 404 || response.status === 405) && !/\/v1(?:beta\d*)?$/i.test(baseUrl) && !/\/openapi$/i.test(baseUrl)) {
+      try {
+        const retry = await fetchLlm(`${baseUrl}/v1/models`, reqInit);
+        if (retry.ok) response = retry;
+      } catch { /* keep original response */ }
+    }
+    return response;
+  };
+
   const fetchVisionModels = async () => {
     const baseUrl = normalizeApiBaseUrl(localVisionUrl);
     const apiKey = normalizeApiCredential(localVisionKey);
@@ -1306,19 +1332,18 @@ const Settings: React.FC = () => {
     setVisionStatusMsg('正在拉取识图模型...');
     setVisionTestResult(null);
     try {
-      const response = await fetch(`${baseUrl}/models`, {
-        method: 'GET',
-        headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      // 走 fetchLlm，确保 Vertex / Anthropic 识图预设也能正确拉取模型列表
+      const response = await fetchModelsWithFallback(baseUrl, apiKey);
+      if (!response.ok) throw new Error(describeApiErr(response.status));
       const models = extractModelIds(await safeResponseJson(response));
       if (models.length === 0) {
-        setVisionStatusMsg('模型列表为空或格式不兼容');
+        setVisionStatusMsg('模型列表为空或格式不兼容（可直接手动输入模型名）');
         return;
       }
       setAvailableVisionModels(models);
       try { localStorage.setItem(VISION_MODEL_LIST_STORAGE_KEY, JSON.stringify(models)); } catch { /* ignore */ }
-      if (!models.includes(normalizeApiModel(localVisionModel))) {
+      // 只在还没填模型时自动填入第一个，避免覆盖用户手填的预览模型名
+      if (!normalizeApiModel(localVisionModel)) {
         setLocalVisionModel(models[0]);
         setSelectedVisionPresetId(null);
       }
@@ -1327,7 +1352,7 @@ const Settings: React.FC = () => {
       setShowVisionModelModal(true);
     } catch (error: any) {
       console.error('Fetch Vision Models Error', error);
-      setVisionStatusMsg(`拉取失败${error?.message ? `：${error.message}` : ''}`);
+      setVisionStatusMsg(`拉取失败：${describeApiErr(null, String(error?.message || ''))}`);
     } finally {
       setIsLoadingVisionModels(false);
     }
@@ -1438,27 +1463,25 @@ const Settings: React.FC = () => {
     const apiKey = normalizeApiCredential(localKey);
     if (!baseUrl) { setStatusMsg('请先填写 URL'); return; }
     setIsLoadingModels(true);
-    setStatusMsg('正在连接...');
+    setStatusMsg('正在拉取模型...');
     try {
-        const response = await fetchLlm(`${baseUrl}/models`, {
-            method: 'GET',
-            headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' }
-        });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const response = await fetchModelsWithFallback(baseUrl, apiKey);
+        if (!response.ok) throw new Error(describeApiErr(response.status));
         const data = await safeResponseJson(response);
-        // Support common OpenAI-compatible and nested gateway response formats.
         const models = extractModelIds(data);
         if (models.length > 0) {
             setAvailableModels(models);
+            try { localStorage.setItem('sully_last_models_v1', JSON.stringify({ baseUrl, models, at: Date.now() })); } catch { /* ignore */ }
             openModelPicker();
             // 还没填过模型才顺手预选第一个；手填的名字不在列表里也照样保留
-            //（不少中转的 /models 列不全），换不换由用户在弹窗里定。
             if (!localModel.trim()) setLocalModel(models[0]);
             setStatusMsg(`获取到 ${models.length} 个模型`);
-        } else { setStatusMsg('模型列表为空或格式不兼容'); }
+        } else {
+            setStatusMsg('模型列表为空或格式不兼容（可点模型框手动输入）');
+        }
     } catch (error: any) {
         console.error(error);
-        setStatusMsg(`连接失败${error?.message ? `：${error.message}` : ''}`);
+        setStatusMsg(`拉取失败：${describeApiErr(null, String(error?.message || ''))}`);
     } finally {
         setIsLoadingModels(false);
     }
@@ -2669,31 +2692,41 @@ const Settings: React.FC = () => {
 
                 <button
                     onClick={async () => {
-                        if (!localUrl.trim() || !localKey.trim() || !localModel.trim()) return;
+                        const baseUrl = normalizeLlmBaseUrl(normalizeApiBaseUrl(localUrl), localApiType);
+                        const apiKey = normalizeApiCredential(localKey);
+                        const model = localModel.trim();
+                        if (!baseUrl || !apiKey || !model) return;
                         setTestingApi(true);
                         setTestApiResult(null);
                         try {
-                            const res = await fetchLlm(`${normalizeLlmBaseUrl(localUrl, localApiType)}/chat/completions`, {
+                            const res = await fetchLlm(`${baseUrl}/chat/completions`, {
                                 method: 'POST',
-                                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localKey.trim()}` },
+                                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
                                 body: JSON.stringify({
-                                    model: localModel.trim(),
+                                    model,
                                     messages: [{ role: 'user', content: 'Hi' }],
-                                    max_tokens: 5,
+                                    max_tokens: 64,
                                     stream: localStream,
                                 }),
                             });
+                            const usedLoc = res.headers.get('x-sully-vertex-location');
+                            const fromLocs = res.headers.get('x-sully-vertex-failover-from');
+                            const triedLocs = res.headers.get('x-sully-vertex-tried');
                             if (res.ok) {
                                 // 走 safeResponseJson —— 它能透明把 SSE 流响应拼成普通 chat/completion 结构
                                 const data = await safeResponseJson(res);
-                                const reply = extractContent(data);
-                                setTestApiResult(`✅ 连接成功 — 模型回复: "${reply.slice(0, 30)}"`);
+                                const reply = extractContent(data) || data?.choices?.[0]?.message?.reasoning_content || '（响应正常）';
+                                const locTag = fromLocs
+                                    ? ` [429 换区→${usedLoc}]`
+                                    : usedLoc ? ` [区域 ${usedLoc}]` : '';
+                                setTestApiResult(`✅ 连接成功${locTag} — 回复: "${String(reply).slice(0, 40)}"`);
                             } else {
                                 const text = await res.text().catch(() => '');
-                                setTestApiResult(`❌ HTTP ${res.status}: ${text.slice(0, 100)}`);
+                                const triedHint = triedLocs ? ` · 已试 ${triedLocs.replace(/,/g, '→')}` : '';
+                                setTestApiResult(`❌ ${describeApiErr(res.status, text)}${triedHint}`);
                             }
                         } catch (err: any) {
-                            setTestApiResult(`❌ 连接失败: ${err.message}`);
+                            setTestApiResult(`❌ 连接失败: ${describeApiErr(null, String(err?.message || ''))}`);
                         } finally {
                             setTestingApi(false);
                         }
@@ -4047,7 +4080,7 @@ const Settings: React.FC = () => {
 
       {/* 模型选择 Modal */}
       <Modal isOpen={showModelModal} title="选择模型" onClose={cancelModelPicker}>
-        <ModelPicker availableModels={availableModels} localModel={localModel} setLocalModel={setLocalModel} confirmModelPicker={confirmModelPicker} />
+        <ModelPicker availableModels={availableModels} localModel={localModel} setLocalModel={setLocalModel} confirmModelPicker={confirmModelPicker} onRefresh={fetchModels} isLoadingModels={isLoadingModels} />
       </Modal>
 
       {/* 识图 API 使用独立模型列表，避免覆盖主 API 的模型选择。 */}

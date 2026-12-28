@@ -325,8 +325,21 @@ export const getVertexAccessToken = async (transport: typeof fetch = fetch): Pro
 
 /* ───────── 请求改写 ───────── */
 
-const FALLBACK_MODELS = ['google/gemini-4-argon', 'google/gemini-2.5-pro', 'google/gemini-2.5-flash', 'google/gemini-2.5-flash-lite'];
+const FALLBACK_MODELS = [
+  'google/gemini-4-argon',
+  'google/gemini-4-carbon',
+  'google/gemini-4-neon',
+  'google/gemini-4-hydrogen',
+  'google/gemini-3.5-flash',
+  'google/gemini-3.1-pro-preview',
+  'google/gemini-3-flash-preview',
+  'google/gemini-2.5-pro',
+  'google/gemini-2.5-flash',
+  'google/gemini-2.5-flash-lite',
+];
 const EXTRA_MODELS_KEY = 'sully_vertex_extra_models_v1';
+
+export const curatedVertexModels = (): string[] => [...FALLBACK_MODELS];
 
 /** 目录里查不到、但用户测试通过的模型（比如预览版），记下来，拉取模型时一起列出 */
 export const rememberVertexModel = (model: string) => {
@@ -342,25 +355,40 @@ export const loadExtraModels = (): string[] => {
   try { const a = JSON.parse(localStorage.getItem(EXTRA_MODELS_KEY) || '[]'); return Array.isArray(a) ? a : []; } catch { return []; }
 };
 
-/** 面板里「拉取模型」用：本机换 token 后直连 Google 的模型目录，加上用过的 */
-export const pullVertexModels = async (): Promise<string[]> => {
+/** 面板里「拉取模型」用：返回合并列表与可选提示（目录异常时不静默吞掉原因） */
+export const pullVertexModelsWithStatus = async (): Promise<{ models: string[]; note?: string }> => {
   const token = await getVertexAccessToken();
-  return Array.from(new Set([...loadExtraModels(), ...(await listVertexModels(fetch, token))]));
+  const { models: live, error } = await listVertexModelsDetailed(fetch, token);
+  const merged = Array.from(new Set([...loadExtraModels(), ...FALLBACK_MODELS, ...live]));
+  return error
+    ? { models: merged, note: `目录接口返回 ${error}，已合并内置常用模型与历史模型（共 ${merged.length} 个）` }
+    : { models: merged, note: `已拉取 ${merged.length} 个可用模型` };
 };
 
-const listVertexModels = async (transport: typeof fetch, token: string): Promise<string[]> => {
+export const pullVertexModels = async (): Promise<string[]> => {
+  return (await pullVertexModelsWithStatus()).models;
+};
+
+const listVertexModelsDetailed = async (transport: typeof fetch, token: string): Promise<{ models: string[]; error?: string }> => {
   try {
     const res = await transport('https://aiplatform.googleapis.com/v1beta1/publishers/google/models?pageSize=200', {
       headers: { Authorization: `Bearer ${token}` },
     });
-    if (!res.ok) return FALLBACK_MODELS;
+    if (!res.ok) return { models: FALLBACK_MODELS, error: `HTTP ${res.status}` };
     const j = await res.json();
     const names: string[] = (j?.publisherModels || [])
       .map((m: any) => String(m?.name || '').split('/').pop() || '')
       .filter((n: string) => /^gemini/i.test(n));
-    return names.length ? Array.from(new Set(names)).map(n => `google/${n}`).sort() : FALLBACK_MODELS;
-  } catch { return FALLBACK_MODELS; }
+    return names.length
+      ? { models: Array.from(new Set(names)).map(n => `google/${n}`).sort() }
+      : { models: FALLBACK_MODELS, error: '返回列表为空' };
+  } catch (e: any) {
+    return { models: FALLBACK_MODELS, error: e?.message || '网络错误' };
+  }
 };
+
+const listVertexModels = async (transport: typeof fetch, token: string): Promise<string[]> =>
+  (await listVertexModelsDetailed(transport, token)).models;
 
 const SCHEMA_KEYS = new Set(['type', 'description', 'properties', 'required', 'items', 'enum', 'format', 'nullable', 'minimum', 'maximum', 'minItems', 'maxItems', 'anyOf', 'title']);
 const cleanSchema = (node: any): any => {
@@ -392,7 +420,7 @@ export async function fetchVertex(resource: RequestInfo | URL, init: RequestInit
 
   // 「拉取模型」：OpenAI 兼容端点没有 /models，换成 Vertex 的模型目录
   if (method === 'GET' && /\/endpoints\/openapi\/models\/?$/.test(new URL(url).pathname)) {
-    const ids = Array.from(new Set([...loadExtraModels(), ...(await listVertexModels(transport, token))]));
+    const ids = Array.from(new Set([...loadExtraModels(), ...FALLBACK_MODELS, ...(await listVertexModels(transport, token))]));
     return new Response(JSON.stringify({ object: 'list', data: ids.map(id => ({ id, object: 'model', owned_by: 'google' })) }), {
       status: 200, headers: { 'content-type': 'application/json' },
     });
