@@ -50,25 +50,21 @@ const GlobalPromptPanel: React.FC = () => {
   };
 
   return (
-    <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 mt-4">
-      <button
-        type="button"
-        onClick={() => setOpen(v => !v)}
-        className="w-full flex items-center justify-between text-left"
-      >
-        <div className="min-w-0">
-          <div className="text-sm font-bold text-slate-800">全局附加提示词（可选）</div>
-          <div className="text-[11px] text-slate-400 truncate mt-0.5">
-            {state.text.trim()
-              ? `${state.enabled ? '已启用' : '已暂停'} · ${state.sourceName || '自定义'}（${state.text.trim().length} 字）`
-              : '默认为空 · 不内置任何内容，可随时导入酒馆预设或自填'}
-          </div>
+    <section className="bg-white/60 rounded-2xl p-4 border border-slate-100">
+      <div className="flex items-center justify-between">
+        <h2 className="text-sm font-semibold text-slate-600 tracking-wider">全局附加提示词</h2>
+        <button type="button" onClick={() => setOpen(v => !v)} className="text-[10px] text-slate-400">
+          {open ? '收起' : '展开'}
+        </button>
+      </div>
+      {!open ? (
+        <div className="text-[10px] text-slate-400 mt-1 truncate">
+          {state.text.trim()
+            ? `${state.enabled ? '已启用' : '已暂停'} · ${state.sourceName || '自定义'}（${state.text.trim().length} 字）`
+            : '默认为空 · 可导入酒馆预设 / 开关聊天刷哔哔与精简日常背景'}
         </div>
-        <span className={`shrink-0 ml-2 text-slate-400 transition-transform ${open ? 'rotate-180' : ''}`}>▾</span>
-      </button>
-
-      {open && (
-        <div className="mt-3 pt-3 border-t border-slate-100 space-y-3">
+      ) : (
+        <div className="mt-3 pt-3 border-t border-slate-100 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <label className="flex items-center gap-2 text-xs text-slate-600">
               <input
@@ -76,16 +72,16 @@ const GlobalPromptPanel: React.FC = () => {
                 checked={state.enabled}
                 onChange={e => update({ ...state, enabled: e.target.checked })}
               />
-              <span>启用全局附加提示词（追加在聊天系统提示词末尾）</span>
+              <span>启用全局附加提示词（追加在系统提示词末尾）</span>
             </label>
           </div>
 
           <textarea
             value={state.text}
             onChange={e => update({ ...state, text: e.target.value, sourceName: state.sourceName || '自定义' })}
-            rows={5}
-            placeholder="留空即可；可粘贴自己的附加指令或用下面按钮导入酒馆预设 JSON。不内置任何默认词，换起来很方便。"
-            className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 leading-relaxed outline-none focus:border-indigo-300"
+            rows={4}
+            placeholder="留空即可；可粘贴自己的附加指令或导入酒馆预设 JSON。不内置任何默认词。"
+            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-700 leading-relaxed outline-none"
           />
 
           <div className="flex flex-wrap items-center gap-2">
@@ -93,7 +89,7 @@ const GlobalPromptPanel: React.FC = () => {
             <button
               type="button"
               onClick={() => fileRef.current?.click()}
-              className="px-3 py-1.5 rounded-full bg-indigo-50 text-indigo-600 text-xs font-bold active:scale-95 transition"
+              className="px-3 py-1.5 rounded-xl bg-slate-100 text-slate-600 text-[11px] font-bold active:scale-95 transition"
             >
               导入酒馆预设 (.json)
             </button>
@@ -105,14 +101,14 @@ const GlobalPromptPanel: React.FC = () => {
                 setState({ enabled: false, text: '' });
                 setMsg('已清空');
               }}
-              className="px-3 py-1.5 rounded-full bg-rose-50 text-rose-500 text-xs font-bold active:scale-95 transition disabled:opacity-40"
+              className="px-3 py-1.5 rounded-xl bg-red-50 text-red-500 text-[11px] font-bold active:scale-95 transition disabled:opacity-40"
             >
               清空
             </button>
-            {msg && <span className="text-[11px] text-slate-500">{msg}</span>}
+            {msg && <span className="text-[10px] text-slate-500">{msg}</span>}
           </div>
 
-          <div className="pt-2 border-t border-slate-100">
+          <div className="pt-2 border-t border-slate-100 space-y-2">
             <label className="flex items-start gap-2 text-xs text-slate-600">
               <input
                 type="checkbox"
@@ -125,12 +121,12 @@ const GlobalPromptPanel: React.FC = () => {
               />
               <span>
                 允许角色在聊天 / 后台时顺手刷哔哔
-                <span className="block text-[10.5px] text-slate-400">
-                  默认关闭，防止每回一句就去发哔哔或在旧帖下面鬼打墙（手动进哔哔 App 刷/评不受影响）
+                <span className="block text-[10px] text-slate-400">
+                  默认关闭，防止每回一句就发动态或在旧帖下面鬼打墙
                 </span>
               </span>
             </label>
-            <label className="flex items-start gap-2 text-xs text-slate-600 mt-2.5">
+            <label className="flex items-start gap-2 text-xs text-slate-600">
               <input
                 type="checkbox"
                 className="mt-0.5"
@@ -142,15 +138,15 @@ const GlobalPromptPanel: React.FC = () => {
               />
               <span>
                 精简日常背景（少报备、更松弛轻佻）
-                <span className="block text-[10.5px] text-slate-400">
-                  开启后普通聊天不硬塞逛网/状态/跟进事项/纸条/出差，只有主动消息或你主动问起时才带；省 token 且减少刻意日常感
+                <span className="block text-[10px] text-slate-400">
+                  普通聊天不硬塞逛网/状态/跟进事项/纸条/出差，主动消息或你问起时仍会带
                 </span>
               </span>
             </label>
           </div>
         </div>
       )}
-    </div>
+    </section>
   );
 };
 

@@ -17,7 +17,7 @@ import {
   loadFootnote, updateFootnote, FOOTNOTE_CHANGED_EVENT, dropCards, QA_BANK, generateQuestion, answerQuestion,
   RADIO_CHANNELS, playRadio, addUserNote, addUserReply, replyToNote, threadOf, parseRadioSegments,
   getRadioAudio, saveRadioAudio, deleteRadioPiece, collectRadioAudio, drawCardImage,
-  removeAskedQuestion, sealCapsule, openCapsule, canOpenCapsule, todayKey, SLEEP_SCRIPT_NOTE, type Capsule,
+  removeAskedQuestion, sealCapsule, openCapsule, canOpenCapsule, todayKey, SLEEP_SCRIPT_NOTE, loadAsmrNote, saveAsmrNote, type Capsule,
   FOOT_FONTS, FOOT_TINTS, fontCss, tintOf, loadCharFont, saveCharFont,
   type FootCard, type RadioChannel, type RadioPiece,
 } from '../utils/footnote';
@@ -792,6 +792,8 @@ const RadioTab: React.FC<{ char: any; apiConfig: any; pieces: RadioPiece[]; onEr
 
   const startPiece = (p: RadioPiece) => { stopAll(); setCurrent(p); setShown(0); setElapsed(0); setShowHistory(false); setTimeout(() => run(p, 0), 50); };
   const [topic, setTopic] = useState('');
+  const [asmrNote, setAsmrNote] = useState(() => loadAsmrNote());
+  const [showAsmrNote, setShowAsmrNote] = useState(false);
   const tune = (ch: RadioChannel) => {
     stopAll(); setBusy(ch);
     playRadio(char, apiConfig, ch, bilingual ? lang : '', ch === 'free' ? topic : '').then(p => { setTopic(''); startPiece(p); }).catch(onErr).finally(() => setBusy(null));
@@ -875,6 +877,22 @@ const RadioTab: React.FC<{ char: any; apiConfig: any; pieces: RadioPiece[]; onEr
               <button onClick={() => tune('free')} disabled={!!busy} className="shrink-0 px-3 py-1.5 rounded-full text-[11.5px] disabled:opacity-60" style={{ background: T.candle, color: '#fff' }}>
                 {busy === 'free' ? '他在想…' : topic.trim() ? '点这个' : '他看着办'}
               </button>
+            </div>
+            <div className="mt-2">
+              <button onClick={() => setShowAsmrNote(v => !v)} className="text-[10.5px] opacity-65 underline-offset-2 hover:opacity-90">
+                {showAsmrNote ? '收起 ASMR 题材备注' : `＋ ASMR 题材 / 氛围备注${asmrNote.trim() ? '（已填）' : ''}`}
+              </button>
+              {showAsmrNote && (
+                <div className="mt-1.5 p-2.5 rounded-2xl space-y-1.5" style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(233,226,214,0.14)' }}>
+                  <textarea value={asmrNote} onChange={e => { setAsmrNote(e.target.value); saveAsmrNote(e.target.value); }} rows={2}
+                    placeholder="用顿号或逗号隔开多个题材，每次 ASMR 会轮换抽一个不重复的（例：雨夜车窗、旧书店、深夜便利店、微醺耳语、冷笑话气音）"
+                    className="w-full bg-transparent outline-none text-[11.5px] leading-relaxed placeholder:opacity-45 resize-none" style={{ fontFamily: serif, color: 'inherit' }} />
+                  <div className="flex items-center justify-between text-[10px] opacity-55">
+                    <span>点「ASMR 贴耳」时会自动带上，并避开最近 5 次开头</span>
+                    <button onClick={() => tune('asmr')} disabled={!!busy} className="px-2.5 py-0.5 rounded-full opacity-100" style={{ background: T.candle, color: '#fff' }}>现在听</button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}

@@ -403,34 +403,81 @@ const radioToneGuide = (channel?: RadioChannel): string => {
   } catch { return ''; }
 };
 
+export const ASMR_NOTE_LS_KEY = 'sully_asmr_custom_note_v1';
+const ASMR_LAST_SPARK_KEY = 'sully_asmr_last_sparks_v1';
+
+export const loadAsmrNote = (): string => {
+  try { return localStorage.getItem(ASMR_NOTE_LS_KEY) || ''; } catch { return ''; }
+};
+export const saveAsmrNote = (text: string) => {
+  try {
+    if (text.trim()) localStorage.setItem(ASMR_NOTE_LS_KEY, text);
+    else localStorage.removeItem(ASMR_NOTE_LS_KEY);
+  } catch { /* ignore */ }
+};
+
 const ASMR_SPARKS = [
-  '窗外刚飘过的雨、路灯照在百叶窗上的光影',
-  '一件很旧、你自己快忘了但突然想起的小物',
-  '想象此刻两人坐在一列深夜空荡荡的慢车上',
-  '把手机屏幕调暗，低声聊一个安静又带点神秘的小问题',
-  '讲一个你记忆里最安静的清晨或深夜街道',
-  '用极慢的节奏读一段你随手编的短小夜色碎片',
-  '像关灯后的耳边悄悄话，说一个平日不会坦白的小偏好',
-  '描写一杯慢慢变凉的茶或黑胶唱片转到尾声的沙沙声',
-  '把今天所有吵闹的念头一件件轻声放到门外',
-  '挑一个冷门又温柔的英文单词，低声解释它的画面和读音',
+  '刚洗完澡关灯后的被窝角落，随口说一件今天差点忘掉的荒唐小事',
+  '深夜空荡的便利店门口或末班车厢，四周只剩空调或铁轨的轻响',
+  '窗外风吹动阳台的金属晾衣架，两人谁也不想先睡着',
+  '把手机倒扣在枕边，低声聊聊「如果明天不用早起，最想浪费时间干嘛」',
+  '像坐在黑暗的电影院最后一排，用气音轻声点评一部看一半睡着的片子',
+  '翻到很久前的一张旧票根或便签，轻声回忆那天没说出口的一句',
+  '用很慢很慢的节奏，讲一个你小时候以为是真的离奇小误会',
+  '挑一个冷门又好看的词或地名，低声讲它听起来像什么颜色和气味',
+  '在微凉的夜里分一只耳机，一边等某首慢歌放完一边轻声拌嘴',
+  '像在图书馆闭馆前五分钟，压着声音聊两句只有你俩知道的冷笑话',
+  '把你俩最近一次聊天里好玩的小细节轻轻捡起来，补一句当时没说的',
+  '想象此刻站在下完雪的安静小巷里，呵着白气低声说话',
+  '随手描述此刻桌上能摸到的三样小东西，声音放得很近很慢',
+  '用气音慢慢讲一段关于「失眠时大脑最爱胡思乱想什么」的吐槽',
 ];
+
+function pickNonRepeatingSpark(pool: string[]): string {
+  let recent: string[] = [];
+  try { recent = JSON.parse(localStorage.getItem(ASMR_LAST_SPARK_KEY) || '[]'); } catch { recent = []; }
+  const fresh = pool.filter(x => !recent.includes(x));
+  const use = fresh.length ? fresh : pool;
+  const pick = use[Math.floor(Math.random() * use.length)];
+  try {
+    localStorage.setItem(ASMR_LAST_SPARK_KEY, JSON.stringify([pick, ...recent.filter(x => x !== pick)].slice(0, Math.min(8, Math.max(1, pool.length - 1)))));
+  } catch { /* ignore */ }
+  return pick;
+}
 
 export async function playRadio(char: CharacterProfile, apiConfig: APIConfig, channel: RadioChannel, voiceLang = '', topic = '', extra = ''): Promise<RadioPiece> {
   const ch = RADIO_CHANNELS.find(c => c.id === channel)!;
-  const recent = loadFootnote().radio.filter(r => r.charId === char.id && r.channel === channel).slice(0, 10).map(r => r.title);
+  const prevPieces = loadFootnote().radio.filter(r => r.charId === char.id && r.channel === channel);
+  const recent = prevPieces.slice(0, 10).map(r => r.title);
+  const recentOpenings = channel === 'asmr'
+    ? prevPieces.slice(0, 5).map(r => (r.text.split('\n').find(l => l.trim() && !l.trim().startsWith('<')) || '').trim().slice(0, 28)).filter(Boolean)
+    : [];
   const life = channel === 'asmr' ? '' : await buildTodayLifeBlock(char, '{{user}}').catch(() => '');
-  const asmrSpark = channel === 'asmr' && !topic.trim()
-    ? `\n今晚的随机夜话方向（只作灵感，别照抄词句）：「${ASMR_SPARKS[Math.floor(Math.random() * ASMR_SPARKS.length)]}」。`
-    : '';
+
+  let asmrSpark = '';
+  let asmrUserNote = '';
+  if (channel === 'asmr') {
+    const savedNote = loadAsmrNote().trim();
+    if (topic.trim()) {
+      if (savedNote) asmrUserNote = `\n用户平时偏好的 ASMR 题材 / 氛围备注：${savedNote}`;
+    } else if (savedNote) {
+      const parts = savedNote.split(/[、，,\n]+/).map(x => x.trim()).filter(Boolean);
+      const chosen = parts.length >= 2 ? pickNonRepeatingSpark(parts) : savedNote;
+      asmrSpark = `\n今晚从用户自定的 ASMR 题材里选的这一次方向：「${chosen}」。` + (parts.length >= 2 ? '（其余备选留给以后，这次只聚焦这一个）' : '');
+      asmrUserNote = `\n用户对 ASMR 的整体备注要求：${savedNote}`;
+    } else {
+      asmrSpark = `\n今晚的随机夜话方向（只作切入灵感，别照抄词句）：「${pickNonRepeatingSpark(ASMR_SPARKS)}」。`;
+    }
+  }
+
   const { text } = await call(char, apiConfig,
     `${life ? `${life}\n（电台里可以聊两句今天怎么过的，但主题还是这个频道。）\n\n` : ''}### 【页脚 · 深夜点播机：${ch.name}】
 现在是睡前，你在给 {{user}} 点播。
-${ch.task}${asmrSpark}${topic.trim() ? `\n{{user}} 今晚点了个题：「${topic.trim().slice(0, 100)}」——围绕它讲，怎么理解、从哪讲起由你。` : ''}${extra ? `\n${extra}` : ''}
+${ch.task}${asmrSpark}${asmrUserNote}${topic.trim() ? `\n{{user}} 今晚点了个题：「${topic.trim().slice(0, 120)}」——围绕它讲，怎么理解、从哪讲起由你。` : ''}${extra ? `\n${extra}` : ''}
 ${channel === 'asmr'
-  ? '注意：全程保持压低的近麦低语感，不要写得像平时发微信闲聊，也不要夹杂日常报备和感叹号。'
+  ? '注意：全程保持压低的近麦低语感，不要写得像平时发微信闲聊，也不要夹杂日常报备和感叹号。换一个全新的切入点、场景和第一句话！'
   : '这是要念出来的睡前电台：就用你平时说话的声音和语气，自然、放松，像睡前躺着跟 ta 聊天——不用刻意压嗓子、装温柔或发嗲；只是别突然拔高音量、大笑或惊呼，少用感叹号，情绪放在字里；写成很多个短段落，每段一到三句话，像一句一句讲给 ta 听。不要写成报告。'}
-不要重复最近讲过的：${recent.join('、') || '（还没有）'}
+不要重复最近讲过的标题：${recent.join('、') || '（还没有）'}${recentOpenings.length ? `\n也不要再用这些雷同的开头或意象：\n- ${recentOpenings.join('\n- ')}` : ''}
 第一行写一个短标题（10 字以内），空一行后写正文。不要用 Markdown 符号。${voiceLang ? `
 
 ### 双语
