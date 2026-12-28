@@ -477,6 +477,8 @@ const AppLoadingFallback: React.FC<{ onReturn?: () => void; animationEnabled?: b
 
 const PhoneShell: React.FC = () => {
   const { theme, isLocked, unlock, activeApp, closeApp, openApp, virtualTime, isDataLoaded, toasts, unreadMessages, characters, handleBack, suspendedCall, resumeCall, activeCharacterId, errorDialog, dismissError, sysOperation, cloudBackupConfig, apiConfig, userProfile } = useOS() as any;
+  const inFifthApp = activeApp === AppID.SpecialMoments;
+  const fifth = useFifthTrip(inFifthApp, isLocked);
   // 二改：给小克看的备份——开了每天自动的话，打开一分钟后悄悄传（距上次超过 20 小时才传）
   const cloudCfgRef = useRef(cloudBackupConfig); cloudCfgRef.current = cloudBackupConfig;
   useEffect(() => {
@@ -1061,8 +1063,6 @@ const PhoneShell: React.FC = () => {
   // 其余尚未迁移、靠外壳兜底的 App，仍由外壳用单一来源变量 --safe-* 统一让出安全区，避免顶栏怼进状态栏。
   // 自理名单见 utils/safeAreaApps.ts（迁移一个 App = 把它加进名单 + 顶栏用 --chrome-top 自己让位）。
   // TODO(safe-area-A): 把剩余「未迁移」App 逐个改为自理安全区后，移除外壳这层兜底，实现全屏无色条。
-  const inFifthApp = activeApp === AppID.SpecialMoments;
-  const fifth = useFifthTrip(inFifthApp, isLocked);
   const shellPadsSafeArea = shellHandlesSafeArea(activeApp);
 
   return (
