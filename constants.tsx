@@ -135,7 +135,7 @@ export const INSTALLED_APPS: AppConfig[] = [
   { id: AppID.Draw, name: '绘图', icon: 'Draw', color: 'violet' },
   { id: AppID.SideStory, name: '番外小剧场', icon: 'SideStory', color: 'purple' },
   { id: AppID.YearReview, name: '2026报告', icon: 'YearReview', color: 'amber' },
-  { id: AppID.Exam, name: '考公陪练', icon: 'Exam', color: 'emerald' },
+  // { id: AppID.Exam, name: '考公陪练', icon: 'Exam', color: 'emerald' }, // 二改：用不上，先藏起来（代码和数据保留，取消注释即恢复）
   { id: AppID.CharCreatorDev, name: '捏脸·开发', icon: 'CharCreatorDev', color: 'amber' }, // 仅开发模式显示（Launcher 过滤）
   // { id: AppID.QQBridge, name: 'QQ 桥', icon: 'QQBridge', color: 'sky' }, // Hidden temporarily
 ];
@@ -145,6 +145,7 @@ export const INSTALLED_APPS: AppConfig[] = [
 export const HIDDEN_APP_NAMES: Partial<Record<AppID, string>> = {
   [AppID.WorldHome]: '家园',
   [AppID.Study]: '自习室',
+  [AppID.Exam]: '考公陪练',
 };
 
 // 二改：底栏换成天天用的（原版是 Chat / 群聊 / Spark / 设置，群聊和 Spark 挪进桌面后几页）
@@ -152,7 +153,7 @@ export const DOCK_APPS = [AppID.Chat, AppID.Footnote, AppID.Music, AppID.Setting
 
 /** 二改：桌面的常用顺序（第一页 8 个最常用，往后是偶尔用的，最后是群像大世界那一组） */
 export const NOAH_LAUNCHER_ORDER: string[] = [
-  AppID.Call, AppID.Date, AppID.Shelf, AppID.Journal, AppID.Exam, AppID.Body, AppID.MemoryPalace, AppID.Character, AppID.Worldbook,
+  AppID.Call, AppID.Date, AppID.Shelf, AppID.Journal, AppID.Body, AppID.MemoryPalace, AppID.Character, AppID.Worldbook,
   AppID.User, AppID.Schedule, AppID.Ledger, AppID.Bank, AppID.SpecialMoments, AppID.YearReview, AppID.Gallery, AppID.Draw, AppID.SideStory, AppID.HotNews, AppID.Songwriting, AppID.CheckPhone, AppID.Appearance,
   AppID.Room, AppID.VRWorld, AppID.Guidebook, AppID.FAQ,
   AppID.GroupChat, AppID.FriendFeed, AppID.Social, AppID.XhsFreeRoam, AppID.Game, AppID.Novel, AppID.XhsStock,
