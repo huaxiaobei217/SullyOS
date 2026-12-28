@@ -15,14 +15,19 @@ import { voiceLanguageLabel } from '../utils/voiceLanguage';
 import { DB } from '../utils/db';
 import {
   loadFootnote, updateFootnote, FOOTNOTE_CHANGED_EVENT, dropCards, QA_BANK, generateQuestion, answerQuestion,
-  RADIO_CHANNELS, playRadio, addUserNote, addUserReply, replyToNote, threadOf, parseRadioSegments,
+  RADIO_CHANNELS, RADIO_LENGTHS, PURE_MUSIC_PRESETS,
+  loadRadioLength, saveRadioLength, loadChannelNote, saveChannelNote, buildSleepScriptNote,
+  playRadio, addUserNote, addUserReply, replyToNote, threadOf, parseRadioSegments,
   getRadioAudio, saveRadioAudio, deleteRadioPiece, collectRadioAudio, drawCardImage,
-  removeAskedQuestion, sealCapsule, openCapsule, canOpenCapsule, todayKey, SLEEP_SCRIPT_NOTE, loadAsmrNote, saveAsmrNote, type Capsule,
+  removeAskedQuestion, sealCapsule, openCapsule, canOpenCapsule, todayKey, type RadioLengthId, type Capsule,
   FOOT_FONTS, FOOT_TINTS, fontCss, tintOf, loadCharFont, saveCharFont,
   type FootCard, type RadioChannel, type RadioPiece,
 } from '../utils/footnote';
 import { synthesizeSpeech, characterHasVoice } from '../utils/ttsRouter';
 import TokenImg from '../components/os/TokenImg';
+import { useMusic } from '../context/MusicContext';
+import { searchSongs, type SearchSource } from '../utils/music/search';
+import { getUserPlaylistsFull } from '../utils/charSongPicks';
 
 const T = {
   ink: '#2f3442', soft: '#6f6a62', line: '#e4dccd', bg: '#f3eee6', candle: '#b9875a', candleSoft: '#f1e2cf',
@@ -680,8 +685,56 @@ const RadioTab: React.FC<{ char: any; apiConfig: any; pieces: RadioPiece[]; onEr
     const total = Math.max(60, mins * 60 * 0.6 - n * 12) * 1000;
     return w.map(x => Math.min(15 * 60000, (x / sum) * total));
   };
-  // 背景声：白噪音（现场生成）+ 自己的歌单（多首，顺序循环）
-  const [noiseKind, setNoiseKind] = useState<NoiseKind | ''>(() => { try { return (localStorage.getItem('sully_sleep_noise_v1') as NoiseKind) || 'rain'; } catch { return 'rain'; } });
+  // 音乐 App 联动（哄睡 / 电台背景音乐，说话时由 musicDuck 自动压低）
+  const music = useMusic();
+  const [bgMode, setBgMode] = useState<'music' | 'local' | 'noise'>(() => {
+    try { return (localStorage.getItem('sully_sleep_bg_mode_v1') as 'music' | 'local' | 'noise') || 'music'; } catch { return 'music'; }
+  });
+  useEffect(() => { try { localStorage.setItem('sully_sleep_bg_mode_v1', bgMode); } catch { /* ignore */ } }, [bgMode]);
+  const [presetBusy, setPresetBusy] = useState<string>('');
+  const [presetMsg, setPresetMsg] = useState<string>('');
+  const startedMusicBySleepRef = useRef(false);
+  const userPlaylists = useMemo(() => getUserPlaylistsFull().filter(pl => pl.songs.length > 0), [sleepPanel]);
+
+  const playPureMusicPreset = async (label: string, query: string) => {
+    if (presetBusy) return;
+    setPresetBusy(label); setPresetMsg('');
+    try {
+      const sources: SearchSource[] = ['wy', 'kw', 'kg'];
+      let hits: any[] = [];
+      for (const src of sources) {
+        try {
+          const list = await searchSongs(src, query, 1, music.cfg);
+          if (list?.length) { hits = list; break; }
+        } catch { /* try next source */ }
+      }
+      if (!hits.length) throw new Error('当前音源没搜到这组纯音乐，换个预设试试');
+      const queue = hits.slice(0, 12);
+      await music.playSong(queue[0], { alsoSetQueue: true, replaceQueue: queue, startIdx: 0 });
+      startedMusicBySleepRef.current = true;
+      setPresetMsg(`正在播放：${queue[0].name}${queue[0].artists ? ` · ${queue[0].artists}` : ''}`);
+    } catch (e: any) {
+      setPresetMsg(e?.message || '搜索失败');
+    } finally {
+      setPresetBusy('');
+    }
+  };
+
+  const playUserPlaylist = async (plId: string) => {
+    const pl = userPlaylists.find(x => x.id === plId);
+    if (!pl || !pl.songs.length) return;
+    try {
+      const songs = pl.songs.map((sg: any) => ({ ...sg }));
+      await music.playSong(songs[0] as any, { alsoSetQueue: true, replaceQueue: songs as any, startIdx: 0 });
+      startedMusicBySleepRef.current = true;
+      setPresetMsg(`正在播放歌单《${pl.name}》（${songs.length} 首）`);
+    } catch (e: any) {
+      setPresetMsg(e?.message || '歌单播放失败');
+    }
+  };
+
+  // 背景声：白噪音（备选，不再强行默认开启）+ 自己的本地歌单
+  const [noiseKind, setNoiseKind] = useState<NoiseKind | ''>(() => { try { return (localStorage.getItem('sully_sleep_noise_v1') as NoiseKind) || ''; } catch { return ''; } });
   const noiseRef = useRef<NoisePlayer | null>(null);
   const bgmRef = useRef<HTMLAudioElement | null>(null);
   const [playlist, setPlaylist] = useState<{ id: string; name: string }[]>(() => { try { return JSON.parse(localStorage.getItem('sully_sleep_playlist_v1') || '[]'); } catch { return []; } });
@@ -738,8 +791,13 @@ const RadioTab: React.FC<{ char: any; apiConfig: any; pieces: RadioPiece[]; onEr
   };
   const startBackground = () => {
     stopPreview();
-    if (noiseKind && !noiseRef.current) { try { noiseRef.current = startNoise(noiseKind, noiseVolRef.current); } catch { /* 不支持 WebAudio */ } }
-    void playSongAt(0);
+    if (bgMode === 'noise' && noiseKind && !noiseRef.current) { try { noiseRef.current = startNoise(noiseKind, noiseVolRef.current); } catch { /* 不支持 WebAudio */ } }
+    if (bgMode === 'local') void playSongAt(0);
+    if (bgMode === 'music' && music.current) {
+      music.setSleepTimer(sleepMins);
+      if (!music.playing) music.togglePlay();
+      startedMusicBySleepRef.current = true;
+    }
   };
   /** 他说话时背景声压低 */
   const duck = (speaking: boolean) => {
@@ -760,16 +818,15 @@ const RadioTab: React.FC<{ char: any; apiConfig: any; pieces: RadioPiece[]; onEr
   useEffect(() => { if (!sleepOn) return; const t = setInterval(() => sleepTick(x => x + 1), 30000); return () => clearInterval(t); }, [sleepOn]);
   const startSleep = async () => {
     setSleepPanel(false); setSleepMsg('');
-    // 白噪音在点按钮的这一下就开（等稿子生成完再开，手机会把音频当成自动播放拦掉）
     stopPreview();
-    if (noiseKind && !noiseRef.current) { try { noiseRef.current = startNoise(noiseKind, noiseVolRef.current); } catch { /* ignore */ } }
+    // 只有选了「白噪音」模式才在点击手势里启动 WebAudio
+    if (bgMode === 'noise' && noiseKind && !noiseRef.current) { try { noiseRef.current = startNoise(noiseKind, noiseVolRef.current); } catch { /* ignore */ } }
     let piece: RadioPiece | null = null;
     if (sleepSource === 'old') piece = pieces.find(p => p.id === sleepOldId) || pieces[0] || null;
     if (!piece) {
-      setBusy('free');
+      setBusy(selectedCh);
       try {
-        const ch: RadioChannel = current?.channel && current.channel !== 'patent' ? current.channel : 'free';
-        piece = await playRadio(char, apiConfig, ch, bilingual ? lang : '', ch === 'free' ? topic : '', SLEEP_SCRIPT_NOTE);
+        piece = await playRadio(char, apiConfig, selectedCh, bilingual ? lang : '', topic, buildSleepScriptNote(radioLen), radioLen);
         setTopic('');
       } catch (e) { onErr(e); setBusy(null); void noiseRef.current?.stop(1500); noiseRef.current = null; return; }
       setBusy(null);
@@ -785,6 +842,11 @@ const RadioTab: React.FC<{ char: any; apiConfig: any; pieces: RadioPiece[]; onEr
   const stopSleep = (msg = '') => {
     sleepRef.current.on = false; setSleepOn(false); setSleepMsg(msg);
     if (sleepTimer.current) { window.clearTimeout(sleepTimer.current); sleepTimer.current = null; }
+    if (startedMusicBySleepRef.current) {
+      startedMusicBySleepRef.current = false;
+      music.setSleepTimer(null);
+      if (music.playing) music.togglePlay();
+    }
     void fadeOutBackground();
   };
   /** 一份稿子念完：哄睡模式下不再生成新的，只剩背景声陪到时间结束 */
@@ -792,11 +854,29 @@ const RadioTab: React.FC<{ char: any; apiConfig: any; pieces: RadioPiece[]; onEr
 
   const startPiece = (p: RadioPiece) => { stopAll(); setCurrent(p); setShown(0); setElapsed(0); setShowHistory(false); setTimeout(() => run(p, 0), 50); };
   const [topic, setTopic] = useState('');
-  const [asmrNote, setAsmrNote] = useState(() => loadAsmrNote());
-  const [showAsmrNote, setShowAsmrNote] = useState(false);
+  const [selectedCh, setSelectedCh] = useState<RadioChannel>(() => {
+    try {
+      const saved = localStorage.getItem('sully_radio_last_ch_v1') as RadioChannel;
+      return RADIO_CHANNELS.some(c => c.id === saved && !c.hidden) ? saved : 'gossip';
+    } catch { return 'gossip'; }
+  });
+  const [channelNote, setChannelNote] = useState(() => loadChannelNote(
+    (() => { try { const v = localStorage.getItem('sully_radio_last_ch_v1') as RadioChannel; return RADIO_CHANNELS.some(c => c.id === v && !c.hidden) ? v : 'gossip'; } catch { return 'gossip'; } })()
+  ));
+  const [showChannelNote, setShowChannelNote] = useState(false);
+  const [radioLen, setRadioLen] = useState<RadioLengthId>(() => loadRadioLength());
+  const selectChannel = (ch: RadioChannel) => {
+    setSelectedCh(ch);
+    setChannelNote(loadChannelNote(ch));
+    try { localStorage.setItem('sully_radio_last_ch_v1', ch); } catch { /* ignore */ }
+  };
+  const activeChannelDef = RADIO_CHANNELS.find(c => c.id === selectedCh) || RADIO_CHANNELS[0];
   const tune = (ch: RadioChannel) => {
     stopAll(); setBusy(ch);
-    playRadio(char, apiConfig, ch, bilingual ? lang : '', ch === 'free' ? topic : '').then(p => { setTopic(''); startPiece(p); }).catch(onErr).finally(() => setBusy(null));
+    playRadio(char, apiConfig, ch, bilingual ? lang : '', topic, '', radioLen)
+      .then(p => { setTopic(''); startPiece(p); })
+      .catch(onErr)
+      .finally(() => setBusy(null));
   };
   const togglePause = () => {
     if (!current) return;
@@ -860,36 +940,81 @@ const RadioTab: React.FC<{ char: any; apiConfig: any; pieces: RadioPiece[]; onEr
             <div className={`${isBi && line.voice !== line.zh ? 'text-[11.5px] opacity-65 mt-1' : 'text-[14px]'} leading-relaxed`} style={{ fontFamily: serif }}>{displayText(line.zh)}</div>
           </div>
         ) : !current && (
-          <div className="w-full">
+          <div className="w-full space-y-2.5">
+            {/* 频道选择（可叠加自定义题材 + 长度） */}
             <div className="grid grid-cols-2 gap-2">
-              {RADIO_CHANNELS.filter(ch => !ch.hidden && ch.id !== 'free').map(ch => (
-                <button key={ch.id} onClick={() => tune(ch.id)} disabled={!!busy}
-                  className="p-2.5 rounded-2xl text-left active:scale-95 disabled:opacity-60"
-                  style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(233,226,214,0.14)' }}>
-                  <div className="text-[12px] font-semibold" style={{ fontFamily: serif }}>{busy === ch.id ? '调频中…' : ch.name}</div>
-                  <div className="text-[9.5px] opacity-55 mt-0.5 leading-snug">{ch.desc}</div>
-                </button>
-              ))}
+              {RADIO_CHANNELS.filter(ch => !ch.hidden).map(ch => {
+                const active = selectedCh === ch.id;
+                return (
+                  <button key={ch.id} onClick={() => selectChannel(ch.id)} disabled={!!busy}
+                    className="p-2.5 rounded-2xl text-left active:scale-95 disabled:opacity-60 transition"
+                    style={{
+                      background: active ? 'rgba(185,135,90,0.22)' : 'rgba(255,255,255,0.05)',
+                      border: `1px solid ${active ? 'rgba(215,165,112,0.7)' : 'rgba(233,226,214,0.14)'}`,
+                    }}>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[12px] font-semibold" style={{ fontFamily: serif, color: active ? '#f5d9b1' : undefined }}>{ch.name}</span>
+                      {active && <span className="w-1.5 h-1.5 rounded-full" style={{ background: T.candle }} />}
+                    </div>
+                    <div className="text-[9.5px] opacity-55 mt-0.5 leading-snug">{ch.desc}</div>
+                  </button>
+                );
+              })}
             </div>
-            <div className="mt-2 p-2.5 rounded-2xl flex items-center gap-2" style={{ background: 'rgba(185,135,90,0.12)', border: '1px solid rgba(185,135,90,0.3)' }}>
-              <input value={topic} onChange={e => setTopic(e.target.value)} placeholder="想听什么？不填就让他看着办"
+
+            {/* 篇幅长度选择 */}
+            <div className="p-2.5 rounded-2xl" style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(233,226,214,0.12)' }}>
+              <div className="flex items-center justify-between text-[10px] opacity-60 mb-1.5">
+                <span>节目长度（ElevenLabs 尽情听）</span>
+                <span>{RADIO_LENGTHS.find(x => x.id === radioLen)?.desc}</span>
+              </div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {RADIO_LENGTHS.map(l => {
+                  const on = radioLen === l.id;
+                  return (
+                    <button key={l.id} onClick={() => { setRadioLen(l.id); saveRadioLength(l.id); }}
+                      className="py-1.5 rounded-full text-[11px] transition active:scale-95"
+                      style={{
+                        background: on ? 'rgba(185,135,90,0.35)' : 'transparent',
+                        border: `1px solid ${on ? 'rgba(215,165,112,0.65)' : 'rgba(233,226,214,0.18)'}`,
+                        color: on ? '#fff6e7' : undefined,
+                      }}>
+                      {l.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 本期临时点题 + 播放按钮 */}
+            <div className="p-2.5 rounded-2xl flex items-center gap-2" style={{ background: 'rgba(185,135,90,0.12)', border: '1px solid rgba(185,135,90,0.32)' }}>
+              <input value={topic} onChange={e => setTopic(e.target.value)}
+                placeholder={`在「${activeChannelDef.name}」里想听什么？（可留空）`}
                 className="flex-1 min-w-0 bg-transparent outline-none text-[12px] placeholder:opacity-50" style={{ fontFamily: serif, color: 'inherit' }} />
-              <button onClick={() => tune('free')} disabled={!!busy} className="shrink-0 px-3 py-1.5 rounded-full text-[11.5px] disabled:opacity-60" style={{ background: T.candle, color: '#fff' }}>
-                {busy === 'free' ? '他在想…' : topic.trim() ? '点这个' : '他看着办'}
+              <button onClick={() => tune(selectedCh)} disabled={!!busy}
+                className="shrink-0 px-3.5 py-1.5 rounded-full text-[11.5px] font-medium disabled:opacity-60 active:scale-95"
+                style={{ background: T.candle, color: '#fff' }}>
+                {busy ? '调频中…' : '开播'}
               </button>
             </div>
-            <div className="mt-2">
-              <button onClick={() => setShowAsmrNote(v => !v)} className="text-[10.5px] opacity-65 underline-offset-2 hover:opacity-90">
-                {showAsmrNote ? '收起 ASMR 题材备注' : `＋ ASMR 题材 / 氛围备注${asmrNote.trim() ? '（已填）' : ''}`}
+
+            {/* 当前频道专属长期题材备注（所有频道各自保存，轮换不重复） */}
+            <div>
+              <button onClick={() => setShowChannelNote(v => !v)} className="text-[10.5px] opacity-65 hover:opacity-95">
+                {showChannelNote
+                  ? `收起「${activeChannelDef.name}」题材偏好备注`
+                  : `＋ 给「${activeChannelDef.name}」加长期题材备注${channelNote.trim() ? '（已填）' : ''}`}
               </button>
-              {showAsmrNote && (
+              {showChannelNote && (
                 <div className="mt-1.5 p-2.5 rounded-2xl space-y-1.5" style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(233,226,214,0.14)' }}>
-                  <textarea value={asmrNote} onChange={e => { setAsmrNote(e.target.value); saveAsmrNote(e.target.value); }} rows={2}
-                    placeholder="用顿号或逗号隔开多个题材，每次 ASMR 会轮换抽一个不重复的（例：雨夜车窗、旧书店、深夜便利店、微醺耳语、冷笑话气音）"
-                    className="w-full bg-transparent outline-none text-[11.5px] leading-relaxed placeholder:opacity-45 resize-none" style={{ fontFamily: serif, color: 'inherit' }} />
-                  <div className="flex items-center justify-between text-[10px] opacity-55">
-                    <span>点「ASMR 贴耳」时会自动带上，并避开最近 5 次开头</span>
-                    <button onClick={() => tune('asmr')} disabled={!!busy} className="px-2.5 py-0.5 rounded-full opacity-100" style={{ background: T.candle, color: '#fff' }}>现在听</button>
+                  <textarea value={channelNote}
+                    onChange={e => { setChannelNote(e.target.value); saveChannelNote(selectedCh, e.target.value); }}
+                    rows={2}
+                    placeholder={activeChannelDef.noteHint || '用顿号或逗号隔开多个方向，每次生成会自动轮换不重复'}
+                    className="w-full bg-transparent outline-none text-[11.5px] leading-relaxed placeholder:opacity-45 resize-none"
+                    style={{ fontFamily: serif, color: 'inherit' }} />
+                  <div className="text-[10px] opacity-50 leading-snug">
+                    用顿号/逗号/换行填多个方向，每次会轮换抽一个不重复的，并避开最近 5 次开头
                   </div>
                 </div>
               )}
@@ -963,24 +1088,100 @@ const RadioTab: React.FC<{ char: any; apiConfig: any; pieces: RadioPiece[]; onEr
                   {pieces.slice(0, 30).map(p => <option key={p.id} value={p.id} style={{ color: T.ink }}>{p.title}</option>)}
                 </select>
               )}
-              <div className="opacity-45 mt-1 leading-relaxed">{sleepSource === 'new' ? '只调一次模型写一份睡前稿，分成七八小段慢慢念；每段语音只合成一次，存下来以后重听不再花钱。' : '用存好的音频重念一遍，段与段之间照样越停越久。'}</div>
+              <div className="opacity-45 mt-1 leading-relaxed">{sleepSource === 'new' ? `按当前选中的「${activeChannelDef.name}」与长度（${RADIO_LENGTHS.find(x => x.id === radioLen)?.label}）生成哄睡稿，每段语音只合成一次并缓存。` : '用存好的音频重念一遍，段与段之间照样越停越久。'}</div>
             </div>
             <div>
-              <div className="opacity-60 mb-1.5">背景声（他说话时会自动压低）</div>
-              <div className="flex flex-wrap gap-1.5">
-                {NOISE_KINDS.map(k => (
-                  <button key={k} onClick={() => { if (noiseKind === k) { setNoiseKind(''); stopPreview(); } else { setNoiseKind(k); preview(k); } }} className="px-2.5 py-1 rounded-full" style={{ background: noiseKind === k ? 'rgba(185,135,90,0.35)' : 'transparent', border: '1px solid rgba(233,226,214,0.2)' }}>{NOISE_NAMES[k]}</button>
+              <div className="opacity-60 mb-1.5">背景音乐（他说话时会自动压低）</div>
+              <div className="grid grid-cols-3 gap-1.5 mb-2.5">
+                {([['music', '钢琴 / 歌单'], ['local', '本地音频'], ['noise', '白噪音']] as const).map(([id, label]) => (
+                  <button key={id} onClick={() => { setBgMode(id); if (id !== 'noise') stopPreview(); }}
+                    className="py-1 rounded-full text-[11px]"
+                    style={{
+                      background: bgMode === id ? 'rgba(185,135,90,0.35)' : 'transparent',
+                      border: `1px solid ${bgMode === id ? 'rgba(215,165,112,0.65)' : 'rgba(233,226,214,0.2)'}`,
+                    }}>
+                    {label}
+                  </button>
                 ))}
               </div>
-              <div className="flex items-center gap-2 mt-2"><span className="opacity-50 shrink-0">白噪音</span><input type="range" className="flex-1" min={0.1} max={1} step={0.05} value={noiseVol} onChange={e => setNoiseVol(Number(e.target.value))} /><span className="opacity-40 text-[10px] shrink-0">点种类试听 6 秒</span></div>
-              <div className="mt-2 space-y-1">
-                {playlist.map((x, i) => (
-                  <div key={x.id} className="flex items-center gap-2"><span className="opacity-40 w-4">{i + 1}</span><span className="flex-1 truncate">{x.name}</span><button onClick={() => removeSong(x.id)} className="opacity-50">×</button></div>
-                ))}
-              </div>
-              <input ref={bgmFileRef} type="file" accept="audio/*" multiple className="hidden" onChange={e => { addSongs(e.target.files); e.target.value = ''; }} />
-              <button onClick={() => bgmFileRef.current?.click()} className="mt-1.5 px-3 py-1 rounded-full" style={{ border: '1px solid rgba(233,226,214,0.25)' }}>+ 加几首本地音乐（按顺序轮流放）</button>
-              <div className="flex items-center gap-2 mt-2"><span className="opacity-50 shrink-0">歌单</span><input type="range" className="flex-1" min={0} max={1} step={0.05} value={bgmVol} onChange={e => setBgmVol(Number(e.target.value))} /></div>
+
+              {bgMode === 'music' && (
+                <div className="space-y-2.5">
+                  <div>
+                    <div className="text-[10.5px] opacity-55 mb-1.5">纯音乐 / 钢琴预设（走你的音源搜播，无版权限制）</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {PURE_MUSIC_PRESETS.map(pr => (
+                        <button key={pr.label} onClick={() => void playPureMusicPreset(pr.label, pr.query)}
+                          disabled={!!presetBusy}
+                          className="px-2.5 py-1 rounded-full text-[11px] disabled:opacity-50 active:scale-95"
+                          style={{ background: presetBusy === pr.label ? 'rgba(185,135,90,0.4)' : 'rgba(255,255,255,0.06)', border: '1px solid rgba(233,226,214,0.18)' }}>
+                          {presetBusy === pr.label ? '搜索中…' : pr.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {userPlaylists.length > 0 && (
+                    <div>
+                      <div className="text-[10.5px] opacity-55 mb-1.5">或者选「音乐 App」里的歌单</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {userPlaylists.map(pl => (
+                          <button key={pl.id} onClick={() => void playUserPlaylist(pl.id)}
+                            className="px-2.5 py-1 rounded-full text-[11px] active:scale-95"
+                            style={{ background: 'rgba(185,135,90,0.14)', border: '1px solid rgba(185,135,90,0.32)' }}>
+                            {pl.name}（{pl.songs.length}）
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {(music.current || presetMsg) && (
+                    <div className="flex items-center gap-2 px-2.5 py-2 rounded-xl text-[11px]" style={{ background: 'rgba(0,0,0,0.22)', border: '1px solid rgba(233,226,214,0.12)' }}>
+                      <span className="flex-1 truncate opacity-85">
+                        {music.current ? `♪ ${music.current.name}${music.current.artists ? ` · ${music.current.artists}` : ''}` : presetMsg}
+                      </span>
+                      {music.current && (
+                        <>
+                          <button onClick={() => music.togglePlay()} className="px-2 py-0.5 rounded-full opacity-80" style={{ border: '1px solid rgba(233,226,214,0.2)' }}>
+                            {music.playing ? '暂停' : '播放'}
+                          </button>
+                          <button onClick={() => music.nextSong()} className="px-2 py-0.5 rounded-full opacity-80" style={{ border: '1px solid rgba(233,226,214,0.2)' }}>
+                            下首
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                  <div className="text-[10px] opacity-45 leading-snug">
+                    点预设或歌单立刻起播，开始哄睡后会同步定时淡出；他说话时音乐自动压低让路。
+                  </div>
+                </div>
+              )}
+
+              {bgMode === 'local' && (
+                <div>
+                  <div className="space-y-1">
+                    {playlist.map((x, i) => (
+                      <div key={x.id} className="flex items-center gap-2"><span className="opacity-40 w-4">{i + 1}</span><span className="flex-1 truncate">{x.name}</span><button onClick={() => removeSong(x.id)} className="opacity-50">×</button></div>
+                    ))}
+                  </div>
+                  <input ref={bgmFileRef} type="file" accept="audio/*" multiple className="hidden" onChange={e => { addSongs(e.target.files); e.target.value = ''; }} />
+                  <button onClick={() => bgmFileRef.current?.click()} className="mt-1.5 px-3 py-1 rounded-full" style={{ border: '1px solid rgba(233,226,214,0.25)' }}>+ 加几首本地音乐（按顺序轮流放）</button>
+                  <div className="flex items-center gap-2 mt-2"><span className="opacity-50 shrink-0">音量</span><input type="range" className="flex-1" min={0} max={1} step={0.05} value={bgmVol} onChange={e => setBgmVol(Number(e.target.value))} /></div>
+                </div>
+              )}
+
+              {bgMode === 'noise' && (
+                <div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {NOISE_KINDS.map(k => (
+                      <button key={k} onClick={() => { if (noiseKind === k) { setNoiseKind(''); stopPreview(); } else { setNoiseKind(k); preview(k); } }} className="px-2.5 py-1 rounded-full" style={{ background: noiseKind === k ? 'rgba(185,135,90,0.35)' : 'transparent', border: '1px solid rgba(233,226,214,0.2)' }}>{NOISE_NAMES[k]}</button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-2 mt-2"><span className="opacity-50 shrink-0">白噪音</span><input type="range" className="flex-1" min={0.1} max={1} step={0.05} value={noiseVol} onChange={e => setNoiseVol(Number(e.target.value))} /><span className="opacity-40 text-[10px] shrink-0">点种类试听 6 秒</span></div>
+                </div>
+              )}
             </div>
             <div className="opacity-50 leading-relaxed">开始后：他一小段一小段地念，段与段之间越停越久，后半段基本只剩背景声；到时间背景声慢慢淡出。</div>
             <button onClick={startSleep} disabled={!!busy} className="w-full py-2 rounded-full text-white disabled:opacity-50" style={{ background: T.candle }}>开始哄睡</button>

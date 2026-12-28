@@ -329,30 +329,36 @@ export async function answerQuestion(char: CharacterProfile, apiConfig: APIConfi
 
 /* ───────── 深夜点播机 ───────── */
 
-export const RADIO_CHANNELS: { id: RadioChannel; name: string; desc: string; task: string; hidden?: boolean }[] = [
+export const RADIO_CHANNELS: { id: RadioChannel; name: string; desc: string; task: string; noteHint?: string; hidden?: boolean }[] = [
   {
     id: 'gossip', name: '历史狗血八卦', desc: '真实历史里的离谱往事，讲八卦的口气',
-    task: '挑一段真实历史里狗血、离谱的往事（宫廷、文人、科学家、艺术家都行），用你讲八卦的口气说给 {{user}} 听，像睡前闲聊。只讲有史料的事；传说或有争议的地方要说明「据说」。300–500 字。',
+    noteHint: '例：欧洲宫廷、文人互撕、民国奇闻、古罗马离谱事（顿号或逗号隔开会轮换抽）',
+    task: '挑一段真实历史里狗血、离谱的往事（宫廷、文人、科学家、艺术家都行），用你讲八卦的口气说给 {{user}} 听，像睡前闲聊。只讲有史料的事；传说或有争议的地方要说明「据说」。',
   },
   {
     id: 'sonnet', name: '十四行诗', desc: '原创，或公版名篇',
-    task: '给 {{user}} 念一首十四行诗：可以是你自己写的原创中文十四行（写给 ta 也行），也可以是莎士比亚这类已进入公版的名篇（附中文大意）。念完用一两句话说说你为什么选它。',
+    noteHint: '例：写给我的情诗、英伦古典、雨夜主题、莎士比亚',
+    task: '给 {{user}} 念一首十四行诗：可以是你自己写的原创中文十四行（写给 ta 也行），也可以是莎士比亚这类已进入公版的名篇（附中文大意）。念完自然聊聊你为什么选它、以及某几句让你想到的事。',
   },
   {
     id: 'travel', name: '远行手记', desc: '他去过的某个地方、某一晚',
-    task: '讲一段你自己远行时的经历：一个你真的去过的地方（按你的人设和经历来，地点要真实存在），某个具体的夜晚或清晨——当时的天气、气味、声音、遇到的人、你在想什么。像翻开旧手账念给 {{user}} 听，可以讲到一半想起 ta。300–500 字。',
+    noteHint: '例：北欧雪夜、京都小巷、海边火车、老书店街角',
+    task: '讲一段你自己远行时的经历：一个你真的去过的地方（按你的人设和经历来，地点要真实存在），某个具体的夜晚或清晨——当时的天气、气味、声音、遇到的人、你在想什么。像翻开旧手账念给 {{user}} 听，可以讲到一半想起 ta。',
   },
   {
     id: 'record', name: '唱片背面', desc: '一张他喜欢的唱片和它背后的事',
-    task: '从你的唱片架上抽一张你真心喜欢的专辑或单曲（真实存在，符合你的口味），讲它背后的故事：录音时的轶事、歌手当时的处境、你第一次听它是在哪里、为什么想今晚放给 {{user}} 听。轶事只讲确实有记载的，拿不准就说「据说」。300–500 字。',
+    noteHint: '例：爵士老唱片、英伦摇滚、电影原声、夜听民谣',
+    task: '从你的唱片架上抽一张你真心喜欢的专辑或单曲（真实存在，符合你的口味），讲它背后的故事：录音时的轶事、歌手当时的处境、你第一次听它是在哪里、为什么想今晚放给 {{user}} 听。轶事只讲确实有记载的，拿不准就说「据说」。',
   },
   {
-    id: 'asmr', name: 'ASMR 贴耳', desc: '随机夜话主题 · 全程近麦低语不突兀',
-    task: '今晚是 ASMR 贴耳低语模式：像关灯后凑在 {{user}} 耳边极轻极慢地说话。不要套模板（不要每次都数呼吸或讲同一套哄睡套话），而是从今晚随机抽到的夜话方向自然展开。写成 8～12 个很短的段落，每段一到两句，留白多、句子轻，全程保持贴耳的低音量和克制节奏，不要突然切回平时明亮/吐槽的聊天腔，禁止感叹号。约 220–380 字。',
+    id: 'asmr', name: 'ASMR 贴耳', desc: '全程近麦低语不突兀，配任意题材都轻声讲',
+    noteHint: '例：雨夜车窗、旧书店、深夜便利店、微醺耳语、冷笑话气音',
+    task: '今晚是 ASMR 贴耳低语模式：像关灯后凑在 {{user}} 耳边极轻极慢地说话。不要套模板（不要每次都数呼吸或讲同一套哄睡套话），而是围绕今晚的方向自然展开。短段落、留白多、句子轻，全程保持贴耳的低音量和克制节奏，不要突然切回平时明亮/吐槽的聊天腔，禁止感叹号。',
   },
   {
-    id: 'free', name: '他看着办', desc: '今晚讲什么他自己决定，也可以点个题',
-    task: '今晚讲什么由你决定：可以是最近你们聊过的事的后续、你最近在看的书或电影、某个突然想起来的小事、一个你一直想跟 ta 说的念头……挑一个你此刻真的想讲的，用你的方式讲给 {{user}} 听。300–500 字。',
+    id: 'free', name: '他看着办', desc: '今晚讲什么他自己决定，也可以自由填题材',
+    noteHint: '例：今天遇到的趣事、睡前胡思乱想、你推荐的冷门电影',
+    task: '今晚讲什么由你决定：可以是最近你们聊过的事的后续、你最近在看的书或电影、某个突然想起来的小事、一个你一直想跟 ta 说的念头……挑一个你此刻真的想讲的，用你的方式讲给 {{user}} 听。',
   },
   {
     id: 'patent', name: '催眠专利附录', desc: '', hidden: true,
@@ -403,8 +409,40 @@ const radioToneGuide = (channel?: RadioChannel): string => {
   } catch { return ''; }
 };
 
+export type RadioLengthId = 'short' | 'medium' | 'long' | 'xl';
+export const RADIO_LENGTHS: { id: RadioLengthId; label: string; desc: string; promptRule: string; maxTokens: number; sleepSegs: string }[] = [
+  { id: 'short', label: '短', desc: '300–450 字', promptRule: '字数控制在约 300–450 字（6–9 个短段落），短小精悍。', maxTokens: 2500, sleepSegs: '6–8 小段' },
+  { id: 'medium', label: '中', desc: '650–950 字', promptRule: '字数控制在约 650–950 字（10–15 个短段落），充分展开细节与情绪，不要草草收尾。', maxTokens: 4200, sleepSegs: '9–12 小段' },
+  { id: 'long', label: '长', desc: '1200–1700 字', promptRule: '字数控制在约 1200–1700 字（16–24 个短段落），把来龙去脉、画面感、停顿和余韵都铺足，像能听很久的完整深夜节目。', maxTokens: 6800, sleepSegs: '13–17 小段' },
+  { id: 'xl', label: '超长', desc: '2200–3000 字', promptRule: '字数控制在约 2200–3000 字（24–34 个短段落），从容铺陈起承转合、环境细节与絮语，让对方可以一直听下去。', maxTokens: 10500, sleepSegs: '18–24 小段' },
+];
+const RADIO_LENGTH_LS_KEY = 'sully_radio_length_v1';
+export const loadRadioLength = (): RadioLengthId => {
+  try {
+    const v = localStorage.getItem(RADIO_LENGTH_LS_KEY) as RadioLengthId;
+    return RADIO_LENGTHS.some(x => x.id === v) ? v : 'medium';
+  } catch { return 'medium'; }
+};
+export const saveRadioLength = (id: RadioLengthId) => {
+  try { localStorage.setItem(RADIO_LENGTH_LS_KEY, id); } catch { /* ignore */ }
+};
+
+/** 哄睡/电台一键纯音乐搜索预设（走用户自己的音乐音源，零版权风险） */
+export const PURE_MUSIC_PRESETS: { label: string; query: string }[] = [
+  { label: '夜的钢琴曲', query: '夜的钢琴曲' },
+  { label: '雨声钢琴', query: '雨声 钢琴 纯音乐' },
+  { label: '德彪西 月光', query: '德彪西 月光' },
+  { label: '久石让 钢琴', query: '久石让 钢琴 纯音乐' },
+  { label: '八音盒 摇篮', query: '八音盒 摇篮曲 纯音乐' },
+  { label: '大提琴 夜晚', query: '大提琴 晚安 纯音乐' },
+  { label: 'Lo-fi 睡眠', query: 'lofi sleep instrumental' },
+  { label: '助眠轻音乐', query: '睡眠 轻音乐 纯音乐' },
+];
+
 export const ASMR_NOTE_LS_KEY = 'sully_asmr_custom_note_v1';
+const RADIO_NOTES_LS_KEY = 'sully_radio_channel_notes_v1';
 const ASMR_LAST_SPARK_KEY = 'sully_asmr_last_sparks_v1';
+const CHANNEL_SPARK_PREFIX = 'sully_radio_last_sparks_v1_';
 
 export const loadAsmrNote = (): string => {
   try { return localStorage.getItem(ASMR_NOTE_LS_KEY) || ''; } catch { return ''; }
@@ -413,6 +451,24 @@ export const saveAsmrNote = (text: string) => {
   try {
     if (text.trim()) localStorage.setItem(ASMR_NOTE_LS_KEY, text);
     else localStorage.removeItem(ASMR_NOTE_LS_KEY);
+  } catch { /* ignore */ }
+};
+
+/** 所有频道各自保存自己的题材 / 风格备注（ASMR 继续复用旧 key 不丢数据） */
+export const loadChannelNote = (channel: RadioChannel): string => {
+  if (channel === 'asmr') return loadAsmrNote();
+  try {
+    const map = JSON.parse(localStorage.getItem(RADIO_NOTES_LS_KEY) || '{}') || {};
+    return typeof map[channel] === 'string' ? map[channel] : '';
+  } catch { return ''; }
+};
+export const saveChannelNote = (channel: RadioChannel, text: string) => {
+  if (channel === 'asmr') { saveAsmrNote(text); return; }
+  try {
+    const map = JSON.parse(localStorage.getItem(RADIO_NOTES_LS_KEY) || '{}') || {};
+    if (text.trim()) map[channel] = text;
+    else delete map[channel];
+    localStorage.setItem(RADIO_NOTES_LS_KEY, JSON.stringify(map));
   } catch { /* ignore */ }
 };
 
@@ -433,47 +489,51 @@ const ASMR_SPARKS = [
   '用气音慢慢讲一段关于「失眠时大脑最爱胡思乱想什么」的吐槽',
 ];
 
-function pickNonRepeatingSpark(pool: string[]): string {
+function pickNonRepeatingSpark(pool: string[], storeKey = ASMR_LAST_SPARK_KEY): string {
   let recent: string[] = [];
-  try { recent = JSON.parse(localStorage.getItem(ASMR_LAST_SPARK_KEY) || '[]'); } catch { recent = []; }
+  try { recent = JSON.parse(localStorage.getItem(storeKey) || '[]'); } catch { recent = []; }
   const fresh = pool.filter(x => !recent.includes(x));
   const use = fresh.length ? fresh : pool;
   const pick = use[Math.floor(Math.random() * use.length)];
   try {
-    localStorage.setItem(ASMR_LAST_SPARK_KEY, JSON.stringify([pick, ...recent.filter(x => x !== pick)].slice(0, Math.min(8, Math.max(1, pool.length - 1)))));
+    localStorage.setItem(storeKey, JSON.stringify([pick, ...recent.filter(x => x !== pick)].slice(0, Math.min(8, Math.max(1, pool.length - 1)))));
   } catch { /* ignore */ }
   return pick;
 }
 
-export async function playRadio(char: CharacterProfile, apiConfig: APIConfig, channel: RadioChannel, voiceLang = '', topic = '', extra = ''): Promise<RadioPiece> {
+export async function playRadio(char: CharacterProfile, apiConfig: APIConfig, channel: RadioChannel, voiceLang = '', topic = '', extra = '', lengthId?: RadioLengthId): Promise<RadioPiece> {
   const ch = RADIO_CHANNELS.find(c => c.id === channel)!;
+  const len = RADIO_LENGTHS.find(x => x.id === (lengthId || loadRadioLength())) || RADIO_LENGTHS[1];
   const prevPieces = loadFootnote().radio.filter(r => r.charId === char.id && r.channel === channel);
   const recent = prevPieces.slice(0, 10).map(r => r.title);
-  const recentOpenings = channel === 'asmr'
-    ? prevPieces.slice(0, 5).map(r => (r.text.split('\n').find(l => l.trim() && !l.trim().startsWith('<')) || '').trim().slice(0, 28)).filter(Boolean)
-    : [];
+  const recentOpenings = prevPieces.slice(0, 5)
+    .map(r => (r.text.split('\n').find(l => l.trim() && !l.trim().startsWith('<')) || '').trim().slice(0, 28))
+    .filter(Boolean);
   const life = channel === 'asmr' ? '' : await buildTodayLifeBlock(char, '{{user}}').catch(() => '');
 
-  let asmrSpark = '';
-  let asmrUserNote = '';
-  if (channel === 'asmr') {
-    const savedNote = loadAsmrNote().trim();
-    if (topic.trim()) {
-      if (savedNote) asmrUserNote = `\n用户平时偏好的 ASMR 题材 / 氛围备注：${savedNote}`;
-    } else if (savedNote) {
-      const parts = savedNote.split(/[、，,\n]+/).map(x => x.trim()).filter(Boolean);
-      const chosen = parts.length >= 2 ? pickNonRepeatingSpark(parts) : savedNote;
-      asmrSpark = `\n今晚从用户自定的 ASMR 题材里选的这一次方向：「${chosen}」。` + (parts.length >= 2 ? '（其余备选留给以后，这次只聚焦这一个）' : '');
-      asmrUserNote = `\n用户对 ASMR 的整体备注要求：${savedNote}`;
-    } else {
-      asmrSpark = `\n今晚的随机夜话方向（只作切入灵感，别照抄词句）：「${pickNonRepeatingSpark(ASMR_SPARKS)}」。`;
-    }
+  let channelSpark = '';
+  let channelUserNote = '';
+  const savedNote = loadChannelNote(channel).trim();
+  if (topic.trim()) {
+    if (savedNote) channelUserNote = `\n用户给「${ch.name}」平时设定的口味/题材备注：${savedNote}`;
+  } else if (savedNote) {
+    const parts = savedNote.split(/[、，,\n]+/).map(x => x.trim()).filter(Boolean);
+    const chosen = parts.length >= 2
+      ? pickNonRepeatingSpark(parts, channel === 'asmr' ? ASMR_LAST_SPARK_KEY : `${CHANNEL_SPARK_PREFIX}${channel}`)
+      : savedNote;
+    channelSpark = `\n今晚从用户给「${ch.name}」自定的题材备注里选的这一次方向：「${chosen}」。` + (parts.length >= 2 ? '（其余备选留给以后，这次只聚焦这一个）' : '');
+    channelUserNote = `\n用户给「${ch.name}」的整体备注要求：${savedNote}`;
+  } else if (channel === 'asmr') {
+    channelSpark = `\n今晚的随机夜话方向（只作切入灵感，别照抄词句）：「${pickNonRepeatingSpark(ASMR_SPARKS, ASMR_LAST_SPARK_KEY)}」。`;
   }
 
+  const maxTokens = voiceLang ? Math.min(16000, Math.round(len.maxTokens * 1.7)) : len.maxTokens;
   const { text } = await call(char, apiConfig,
     `${life ? `${life}\n（电台里可以聊两句今天怎么过的，但主题还是这个频道。）\n\n` : ''}### 【页脚 · 深夜点播机：${ch.name}】
 现在是睡前，你在给 {{user}} 点播。
-${ch.task}${asmrSpark}${asmrUserNote}${topic.trim() ? `\n{{user}} 今晚点了个题：「${topic.trim().slice(0, 120)}」——围绕它讲，怎么理解、从哪讲起由你。` : ''}${extra ? `\n${extra}` : ''}
+${ch.task}${channelSpark}${channelUserNote}${topic.trim() ? `\n{{user}} 今晚临时点了题：「${topic.trim().slice(0, 150)}」——必须紧扣它来展开，怎么理解、从哪讲起由你。` : ''}
+### 篇幅要求
+${len.promptRule}${extra ? `\n${extra}` : ''}
 ${channel === 'asmr'
   ? '注意：全程保持压低的近麦低语感，不要写得像平时发微信闲聊，也不要夹杂日常报备和感叹号。换一个全新的切入点、场景和第一句话！'
   : '这是要念出来的睡前电台：就用你平时说话的声音和语气，自然、放松，像睡前躺着跟 ta 聊天——不用刻意压嗓子、装温柔或发嗲；只是别突然拔高音量、大笑或惊呼，少用感叹号，情绪放在字里；写成很多个短段落，每段一到三句话，像一句一句讲给 ta 听。不要写成报告。'}
@@ -481,7 +541,7 @@ ${channel === 'asmr'
 第一行写一个短标题（10 字以内），空一行后写正文。不要用 Markdown 符号。${voiceLang ? `
 
 ### 双语
-真正念出来的是${voiceLanguagePromptLabel(voiceLang)}。每一段先写中文（给 ta 看的字幕），紧接着换行写 <语音>这一段的${voiceLanguagePromptLabel(voiceLang)}说法</语音>。外语要自然口语，像你本人在说，不要机翻味；中文和外语意思一致。每段只有一个 <语音> 标签。` : ''}${radioToneGuide(channel)}`, '开始吧。', `深夜点播·${ch.name}`, voiceLang ? 9000 : 5000);
+真正念出来的是${voiceLanguagePromptLabel(voiceLang)}。每一段先写中文（给 ta 看的字幕），紧接着换行写 <语音>这一段的${voiceLanguagePromptLabel(voiceLang)}说法</语音>。外语要自然口语，像你本人在说，不要机翻味；中文和外语意思一致。每段只有一个 <语音> 标签。` : ''}${radioToneGuide(channel)}`, '开始吧。', `深夜点播·${ch.name}`, maxTokens);
   const lines = text.replace(/^#+\s*/gm, '').replace(/\*\*/g, '').trim().split('\n');
   const title = (lines.shift() || ch.name).replace(/^标题[:：]\s*/, '').trim().slice(0, 30);
   const piece: RadioPiece = { id: uid('rd'), charId: char.id, channel, title, text: lines.join('\n').trim(), createdAt: Date.now(), ...(voiceLang ? { voiceLang } : {}) };
@@ -609,6 +669,14 @@ export async function openCapsule(char: CharacterProfile, apiConfig: APIConfig, 
 
 
 /** 哄睡模式：一次写好整份睡前稿，分成好几小段，播的时候段与段之间越停越久（只调一次模型、每段只合成一次语音） */
+export const buildSleepScriptNote = (lengthId?: RadioLengthId) => {
+  const len = RADIO_LENGTHS.find(x => x.id === (lengthId || loadRadioLength())) || RADIO_LENGTHS[1];
+  return `【哄睡稿】这份稿子会分段慢慢念：每段之间会停很久，越往后停得越久，中间只有背景音。
+- 写 ${len.sleepSegs}，段与段之间空一行（整体篇幅按「${len.label}」：${len.desc}）。
+- 前面几段可以慢慢铺开细节和画面，之后越往后越短、越慢、越安静；最后两段只有一两句，最后一句是很轻的晚安。
+- 不提问、不要悬念和转折，不要让 ta 需要回应；内容平淡、温柔、有画面感。`;
+};
+
 export const SLEEP_SCRIPT_NOTE = `【哄睡稿】这份稿子会分段慢慢念：每段之间会停很久，越往后停得越久，中间只有背景音。
 - 写 7–9 小段，段与段之间空一行。
 - 第一段三四句，之后每段越来越短、越来越慢、越来越安静；最后两段只有一两句，最后一句是很轻的晚安。
