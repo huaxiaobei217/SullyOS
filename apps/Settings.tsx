@@ -1053,8 +1053,16 @@ const Settings: React.FC = () => {
   // 这样刷新、手改 URL、导入备份之后，界面上的「使用中」永远等于请求真的会发去哪。
   const activePresetId = useMemo(
       () => findActivePresetId(apiPresets, apiConfig),
-      [apiPresets, apiConfig.baseUrl, apiConfig.apiKey, apiConfig.model],
+      [apiPresets, apiConfig.baseUrl, apiConfig.apiKey, apiConfig.model, apiConfig.apiType],
   );
+  // 记住用户当前「基于哪条预设」在修改：即使改了 URL/Key/Model 让值比对暂时变成 null，
+  // 下方仍提供一键「更新预设「xxx」」，不用再猜有没有存回去。
+  const [editingBasePresetId, setEditingBasePresetId] = useState<string | null>(null);
+  useEffect(() => {
+      if (activePresetId) setEditingBasePresetId(activePresetId);
+      else if (editingBasePresetId && !apiPresets.some(p => p.id === editingBasePresetId)) setEditingBasePresetId(null);
+  }, [activePresetId, apiPresets]);
+  const [showEditPresetKey, setShowEditPresetKey] = useState(false);
 
   /**
    * 把一份配置真正切过去。保存按钮和点预设走的是同一条路——除了写进全局配置，
@@ -1072,33 +1080,25 @@ const Settings: React.FC = () => {
    * MiniMax / AceStep 那些不归预设管：一个人通常只有一个语音账号，换 LLM 不该动它。
    */
   const applyPreset = (preset: typeof apiPresets[0]) => {
-      // 已经在用这条也照切：「使用中」只看 URL/Key/Model 三件套，温度、流式可能被手调过，
-      // 再点一下的语义就是「整套回到这条预设存的样子」。
+      setEditingBasePresetId(preset.id);
       commitApiConfig(configFromPreset(preset));
       addToast(`已切换到「${preset.name}」，立即生效`, 'success');
   };
 
   const openEditPreset = (preset: typeof apiPresets[0]) => {
       cancelPresetDeleteHold();
-      const isActive = activePresetId === preset.id;
+      setShowEditPresetKey(false);
       setEditingPresetId(preset.id);
       setEditPresetName(preset.name);
       setEditPresetGroup(preset.group || '');
+      // 一律读这条预设本身存的值，不再混入主表单未保存的高级参数，避免半新半旧
       setEditPresetUrl(preset.config.baseUrl || '');
       setEditPresetApiType(llmApiType(preset.config));
       setEditPresetKey(preset.config.apiKey || '');
       setEditPresetModel(preset.config.model || '');
-      setEditPresetMaxTokens(isActive ? localMaxTokens : (preset.config.maxTokens ?? localMaxTokens));
-      // 当前正在使用的预设要接住主表单里刚改的高级设置：用户点铅笔再点保存即可写回，
-      // 不必猜还要额外按一次「用当前配置填入」。非当前/老预设则读取自身，缺字段才回退。
-      setEditPresetStream(
-          isActive ? localStream : (typeof preset.config.stream === 'boolean' ? preset.config.stream : localStream),
-      );
-      setEditPresetTemperature(
-          isActive
-              ? localTemperature
-              : (typeof preset.config.temperature === 'number' ? preset.config.temperature : localTemperature),
-      );
+      setEditPresetMaxTokens(preset.config.maxTokens ?? 8000);
+      setEditPresetStream(typeof preset.config.stream === 'boolean' ? preset.config.stream : false);
+      setEditPresetTemperature(typeof preset.config.temperature === 'number' ? preset.config.temperature : 0.85);
   };
 
   const handleUpdatePreset = () => {
@@ -1172,45 +1172,68 @@ const Settings: React.FC = () => {
       }, 700);
   };
 
+  const buildCurrentFormConfig = (modelOverride?: string) => ({
+    apiKey: normalizeApiCredential(localKey),
+    baseUrl: normalizeLlmBaseUrl(normalizeApiBaseUrl(localUrl), localApiType),
+    apiType: localApiType,
+    model: normalizeApiModel(modelOverride ?? localModel),
+    stream: localStream,
+    temperature: localTemperature,
+    maxTokens: localMaxTokens,
+  });
+
   const handleSavePreset = () => {
-      if (!newPresetName.trim()) {
+      const name = newPresetName.trim();
+      if (!name) {
           addToast('请输入预设名称', 'error');
           return;
       }
-      addApiPreset(newPresetName, {
-        baseUrl: normalizeLlmBaseUrl(normalizeApiBaseUrl(localUrl), localApiType),
-        apiType: localApiType,
-        apiKey: normalizeApiCredential(localKey),
-        model: normalizeApiModel(localModel),
-        stream: localStream,
-        temperature: localTemperature,
-        maxTokens: localMaxTokens,
-      }, newPresetGroup);
+      const nextConfig = buildCurrentFormConfig();
+      const existingSameName = apiPresets.find(p => p.name.trim() === name);
+      if (existingSameName) {
+          if (!window.confirm(`已经有一条同名预设「${name}」了。\n点「确定」直接覆盖更新它；点「取消」改个新名字。`)) return;
+          updateApiPreset(existingSameName.id, name, nextConfig, newPresetGroup);
+          setEditingBasePresetId(existingSameName.id);
+          commitApiConfig(nextConfig);
+          setNewPresetName('');
+          setNewPresetGroup('');
+          setShowPresetModal(false);
+          addToast(`已覆盖更新预设「${name}」并生效`, 'success');
+          return;
+      }
+      addApiPreset(name, nextConfig, newPresetGroup);
       setNewPresetName('');
       setNewPresetGroup('');
       setShowPresetModal(false);
-      addToast('预设已保存', 'success');
+      addToast(`已新建预设「${name}」`, 'success');
   };
 
   /**
-   * 保存下面这份表单 = 改「当前生效的配置」，**不会**顺手覆盖任何一条预设。
-   * 想把改动存回预设，走预设那排的铅笔（弹窗里可一键填入当前配置）。
-   *
-   * modelOverride：模型弹窗里刚选定的模型。setLocalModel 要到下一次渲染才生效，
-   * 选完立刻保存时得把它直接递进来，不然存进去的还是选之前那个。
+   * 一键把主表单的当前配置保存并直接覆盖写回指定预设（再也不用等弹窗或点铅笔）。
+   */
+  const handleOverwriteActivePreset = (targetPresetId: string) => {
+      const preset = apiPresets.find(item => item.id === targetPresetId);
+      if (!preset) return;
+      const nextConfig = buildCurrentFormConfig();
+      setLocalKey(nextConfig.apiKey);
+      setLocalUrl(nextConfig.baseUrl);
+      setLocalModel(nextConfig.model);
+      updateApiPreset(preset.id, preset.name, { ...preset.config, ...nextConfig }, preset.group || '');
+      commitApiConfig(nextConfig);
+      setEditingBasePresetId(preset.id);
+      setStatusMsg(`已更新「${preset.name}」`);
+      setTimeout(() => setStatusMsg(''), 2000);
+      addToast(`已覆盖更新预设「${preset.name}」并生效`, 'success');
+  };
+
+  /**
+   * 保存下面这份表单 = 改「当前生效的配置」。
+   * 若改动来自某条已知预设，会温和提示要不要写回；也可以直接点下面的「更新预设「xxx」」。
    */
   const handleSaveApi = (modelOverride?: string) => {
-    const nextConfig = {
-      apiKey: normalizeApiCredential(localKey),
-      baseUrl: normalizeLlmBaseUrl(normalizeApiBaseUrl(localUrl), localApiType),
-      apiType: localApiType,
-      model: normalizeApiModel(modelOverride ?? localModel),
-      stream: localStream,
-      temperature: localTemperature,
-      maxTokens: localMaxTokens,
-    };
-    // 「是不是来自某条预设」要在保存之前问，存完值就对不上了
-    const sourcePreset = apiPresets.find(preset => preset.id === activePresetId);
+    const nextConfig = buildCurrentFormConfig(modelOverride);
+    const sourceId = activePresetId || editingBasePresetId;
+    const sourcePreset = sourceId ? apiPresets.find(preset => preset.id === sourceId) : undefined;
     setLocalKey(nextConfig.apiKey);
     setLocalUrl(nextConfig.baseUrl);
     setLocalModel(nextConfig.model);
@@ -2682,13 +2705,46 @@ const Settings: React.FC = () => {
                 </p>
 
                 <button onClick={() => handleSaveApi()} className="w-full py-3 rounded-2xl font-bold text-white shadow-lg shadow-primary/20 bg-primary active:scale-95 transition-all mt-2">
-                    {statusMsg || '保存配置'}
+                    {statusMsg || '保存当前配置'}
                 </button>
-                {apiPresets.length > 0 && (
-                    <p className="text-[9px] text-slate-300 px-1 leading-relaxed">
-                        这里改的是当前生效的配置。它原本来自某条预设的话，保存后会问你要不要一起存回那条预设。
-                    </p>
-                )}
+                {(() => {
+                    const targetPreset = apiPresets.find(p => p.id === (activePresetId || editingBasePresetId));
+                    const curDraft = buildCurrentFormConfig();
+                    const isDirty = targetPreset ? presetDiffersFromConfig(targetPreset, curDraft) : false;
+                    return (
+                        <div className="space-y-1.5 pt-0.5">
+                            {targetPreset && isDirty && (
+                                <div className="text-[10.5px] text-amber-700 bg-amber-50 border border-amber-200/70 rounded-xl px-3 py-1.5">
+                                    当前表单已修改，尚未存回预设「<b>{targetPreset.name}</b>」
+                                </div>
+                            )}
+                            <div className="grid grid-cols-2 gap-2">
+                                {targetPreset ? (
+                                    <button
+                                        type="button"
+                                        onClick={() => handleOverwriteActivePreset(targetPreset.id)}
+                                        className={`py-2 px-3 rounded-xl text-[11.5px] font-bold active:scale-95 transition-all border ${
+                                            isDirty
+                                                ? 'bg-amber-500 text-white border-amber-500 shadow-sm'
+                                                : 'bg-slate-50 text-slate-500 border-slate-200'
+                                        }`}
+                                    >
+                                        {isDirty ? `覆盖更新「${targetPreset.name.slice(0, 6)}」` : `已同步「${targetPreset.name.slice(0, 6)}」`}
+                                    </button>
+                                ) : (
+                                    <div />
+                                )}
+                                <button
+                                    type="button"
+                                    onClick={() => { setNewPresetName(''); setShowPresetModal(true); }}
+                                    className={`${targetPreset ? '' : 'col-span-2'} py-2 px-3 rounded-xl text-[11.5px] font-bold bg-slate-100 text-slate-600 border border-slate-200 active:scale-95 transition-all`}
+                                >
+                                    ＋ 另存为新预设
+                                </button>
+                            </div>
+                        </div>
+                    );
+                })()}
 
                 <button
                     onClick={async () => {
@@ -4174,14 +4230,21 @@ const Settings: React.FC = () => {
       <ApiCallLogModal isOpen={showApiCallLog} onClose={() => setShowApiCallLog(false)} />
 
       {/* Preset Name Modal */}
-      <Modal isOpen={showPresetModal} title="新建预设" onClose={() => setShowPresetModal(false)} footer={<button onClick={handleSavePreset} className="w-full py-3 bg-primary text-white font-bold rounded-2xl">新建</button>}>
-          <div className="space-y-2">
+      <Modal isOpen={showPresetModal} title="另存为新预设" onClose={() => setShowPresetModal(false)} footer={<button onClick={handleSavePreset} className="w-full py-3 bg-primary text-white font-bold rounded-2xl">保存预设</button>}>
+          <div className="space-y-2.5">
               <label className="text-[10px] font-bold text-slate-400 uppercase">预设名称 (例如: DeepSeek)</label>
-              <input value={newPresetName} onChange={e => setNewPresetName(e.target.value)} className="w-full bg-slate-100 rounded-xl px-4 py-3 text-sm focus:outline-primary" autoFocus placeholder="Name..." />
+              <input value={newPresetName} onChange={e => setNewPresetName(e.target.value)} className="w-full bg-slate-100 rounded-xl px-4 py-3 text-sm focus:outline-primary" autoFocus placeholder="输入新预设名称..." />
               <label className="text-[10px] font-bold text-slate-400 block">API 预设分组（选填）</label>
               <input aria-label="API 预设分组" value={newPresetGroup} onChange={e => setNewPresetGroup(e.target.value)} list="newPresetGroup-options" placeholder="例如：日常聊天 / 写作" className="w-full bg-slate-100 rounded-xl px-4 py-2.5 text-sm focus:outline-primary" />
               <datalist id="newPresetGroup-options">{[...new Set(apiPresets.map(p => p.group).filter(Boolean))].map(group => <option key={group} value={group} />)}</datalist>
-              <p className="text-[10px] text-slate-400 leading-relaxed pt-1">会保存上面表单里的 URL / Key / Model，以及高级设置中的流式与温度。</p>
+              <div className="rounded-xl bg-slate-50 border border-slate-100 px-3 py-2 text-[10.5px] text-slate-500 space-y-0.5 font-mono break-all">
+                  <div>类型：{localApiType === 'anthropic' ? 'Anthropic 原生' : 'OpenAI 兼容'}</div>
+                  <div>地址：{localUrl || '（空）'}</div>
+                  <div>模型：{localModel || '（空）'}</div>
+              </div>
+              {newPresetName.trim() && apiPresets.some(p => p.name.trim() === newPresetName.trim()) && (
+                  <p className="text-[10.5px] text-amber-600">提示：已有同名预设，点保存会弹窗确认是否覆盖它。</p>
+              )}
           </div>
       </Modal>
 
@@ -4206,8 +4269,15 @@ const Settings: React.FC = () => {
                   <input value={editPresetUrl} onChange={e => setEditPresetUrl(e.target.value)} placeholder="https://..." className="w-full bg-slate-100 rounded-xl px-4 py-2.5 text-sm font-mono focus:outline-primary" />
               </div>
               <div className="space-y-1.5">
-                  <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Key</label>
-                  <input type="password" value={editPresetKey} onChange={e => setEditPresetKey(e.target.value)} placeholder="sk-..." className="w-full bg-slate-100 rounded-xl px-4 py-2.5 text-sm font-mono focus:outline-primary" />
+                  <div className="flex items-center justify-between">
+                      <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Key</label>
+                      {editPresetKey && (
+                          <button type="button" onClick={() => setShowEditPresetKey(v => !v)} className="text-[10px] text-slate-400 hover:text-primary">
+                              {showEditPresetKey ? '隐藏' : '显示'}
+                          </button>
+                      )}
+                  </div>
+                  <input type={showEditPresetKey ? 'text' : 'password'} value={editPresetKey} onChange={e => setEditPresetKey(e.target.value)} placeholder="sk-..." className="w-full bg-slate-100 rounded-xl px-4 py-2.5 text-sm font-mono focus:outline-primary" />
               </div>
               <div className="space-y-1.5">
                   <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Model</label>
