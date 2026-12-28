@@ -129,6 +129,7 @@ import { LocalNotifications } from '@capacitor/local-notifications';
 import { Capacitor } from '@capacitor/core';
 import { isIOSStandaloneWebApp, resolveStatusBarMode } from '../utils/iosStandalone';
 import AppErrorBoundary from './os/AppErrorBoundary';
+import { FifthSlot, FifthRibbon, TRIP_HEIGHT, useFifthTrip } from './events/christmas/fifth/FifthPresence';
 import DesktopLyric from './os/DesktopLyric';
 import NowPlayingSync from './os/NowPlayingSync';
 import ListenTogetherWatcher from './os/ListenTogetherWatcher';
@@ -1047,7 +1048,7 @@ const PhoneShell: React.FC = () => {
       case AppID.SideStory: return <SideStoryApp />;
       case AppID.YearReview: return <YearReviewApp />;
       case AppID.Exam: return <ExamApp />;
-      case AppID.SpecialMoments: return <SpecialMomentsApp />;
+      case AppID.SpecialMoments: return null; // Mounted in FifthSlot below so pending generation survives app switches.
       case AppID.VRWorld: return <VRWorldApp />;
       case AppID.WorldHome: return <WorldHomeApp />;
       case AppID.CharCreatorDev: return <CharCreatorDevApp />;
@@ -1060,6 +1061,8 @@ const PhoneShell: React.FC = () => {
   // 其余尚未迁移、靠外壳兜底的 App，仍由外壳用单一来源变量 --safe-* 统一让出安全区，避免顶栏怼进状态栏。
   // 自理名单见 utils/safeAreaApps.ts（迁移一个 App = 把它加进名单 + 顶栏用 --chrome-top 自己让位）。
   // TODO(safe-area-A): 把剩余「未迁移」App 逐个改为自理安全区后，移除外壳这层兜底，实现全屏无色条。
+  const inFifthApp = activeApp === AppID.SpecialMoments;
+  const fifth = useFifthTrip(inFifthApp, isLocked);
   const shellPadsSafeArea = shellHandlesSafeArea(activeApp);
 
   return (
@@ -1109,11 +1112,19 @@ const PhoneShell: React.FC = () => {
                 </div>
               </Suspense>
             </AppErrorBoundary>
+            {fifth.keep && <FifthSlot foreground={inFifthApp} report={fifth.report} leave={closeApp} retryRef={fifth.retryRef}>
+              <AppErrorBoundary resetKey={AppID.SpecialMoments} onCloseApp={() => { fifth.report('idle'); closeApp(); }}>
+                <Suspense fallback={<AppLoadingFallback onReturn={closeApp} animationEnabled={theme.appLoadingAnimationEnabled !== false} />}>
+                  <SpecialMomentsApp />
+                </Suspense>
+              </AppErrorBoundary>
+            </FifthSlot>}
           </div>
 
           {/* Overlays: Status Bar (Top) —— 常驻渲染：时钟/电量条由开关+平台默认决定显隐（StatusBar 内部 isStatusBarHidden），
               错误指示器、系统调试终端与开关无关、始终在。 */}
           <StatusBar />
+          {fifth.visible && <FifthRibbon state={fifth.state} foreground={inFifthApp} retryRef={fifth.retryRef} leave={closeApp} resume={() => openApp(AppID.SpecialMoments)} dismiss={() => fifth.report('idle')} />}
           
           {/* 通话条跟随安全区和状态栏高度，避免被灵动岛遮挡；无安全区时保留原来的顶部间距。 */}
           {suspendedCall && activeApp !== AppID.Call && (
