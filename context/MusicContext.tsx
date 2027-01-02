@@ -724,6 +724,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return () => window.clearInterval(id);
   }, [sleepTimerEndAt, toast]);
   const endedHandlerRef = useRef<() => void>(() => {});
+  const midPlayRetryRef = useRef<{ songId: number | null; tried: Set<string>; busy: boolean }>({ songId: null, tried: new Set(), busy: false });
 
   // 初始化 audio（仅 Provider 生命周期创建一次）
   useEffect(() => {
@@ -738,8 +739,64 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const onPause = () => setPlaying(false);
     const onTime = () => setProgress(a.currentTime);
     const onMeta = () => setDuration(a.duration || 0);
-    // 播放出错 → 清掉 playing 状态 + 清掉"一起听"伙伴（防止 UI 卡在残留状态）
-    const onErr = () => { setPlaying(false); setListeningTogetherWith(prev => prev.filter(id => stickyPartnersRef.current.has(id))); toast('播放失败', 'error'); };
+    // 播放出错 / 中途断流 → 自动尝试其他音源续播（保持进度），实在全挂才报播放失败
+    const onErr = () => {
+      if (!a.getAttribute('src')) return;
+      const song = currentRef.current;
+      const retry = midPlayRetryRef.current;
+      if (song && song.lxSource && !retry.busy) {
+        if (retry.songId !== song.id) {
+          retry.songId = song.id;
+          retry.tried = new Set([song.lxSource]);
+        }
+        if (retry.tried.size < 3) {
+          retry.busy = true;
+          const resumeAt = Number.isFinite(a.currentTime) && a.currentTime > 1 ? a.currentTime : 0;
+          void (async () => {
+            try {
+              const { getLxRuntime } = await import('../utils/music/lxRuntime');
+              const { pickLxQuality } = await import('../utils/music/lxQuality');
+              const { findAlternatives } = await import('../utils/music/search');
+              const rt = await getLxRuntime();
+              const alts = (await findAlternatives(song).catch(() => []))
+                .filter(x => x.score >= 5 && x.song.lxSource && !retry.tried.has(x.song.lxSource));
+              const label: Record<string, string> = { wy: '网易', kg: '酷狗', kw: '酷我', tx: 'QQ', mg: '咪咕' };
+              for (const alt of alts.slice(0, 3)) {
+                const s2 = alt.song;
+                if (!s2.lxSource || !rt.supports(s2.lxSource)) continue;
+                retry.tried.add(s2.lxSource);
+                try {
+                  const url = await rt.getMusicUrl(s2.lxSource, {
+                    songmid: s2.lxSongmid!, hash: s2.lxHash, name: s2.name, singer: s2.artists,
+                    albumName: s2.album, interval: s2.interval, source: s2.lxSource,
+                  }, pickLxQuality(rt.qualitys(s2.lxSource), s2.lxQualitys));
+                  if (currentRef.current?.id !== song.id) return;
+                  const onLoaded = () => {
+                    if (resumeAt > 0 && Number.isFinite(a.duration) && resumeAt < a.duration - 1) {
+                      try { a.currentTime = resumeAt; } catch { /* ignore */ }
+                    }
+                    a.removeEventListener('loadedmetadata', onLoaded);
+                  };
+                  if (resumeAt > 0) a.addEventListener('loadedmetadata', onLoaded);
+                  a.src = url.replace(/^http:\/\//i, 'https://');
+                  await a.play().catch(() => {});
+                  toast(`音源波动，已自动切到${label[s2.lxSource] || s2.lxSource}续播`, 'info');
+                  return;
+                } catch { /* try next alternative */ }
+              }
+            } catch { /* fall through to error state */ }
+            finally { retry.busy = false; }
+            setPlaying(false);
+            setListeningTogetherWith(prev => prev.filter(id => stickyPartnersRef.current.has(id)));
+            toast('当前曲目各音源均无法播放，已暂停', 'error');
+          })();
+          return;
+        }
+      }
+      setPlaying(false);
+      setListeningTogetherWith(prev => prev.filter(id => stickyPartnersRef.current.has(id)));
+      toast('播放失败', 'error');
+    };
     const onEnd = () => { endedHandlerRef.current(); };
 
     a.addEventListener('play', onPlay);
@@ -764,6 +821,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   // 播放单曲
   const playSong = useCallback(async (song: Song, opts: { alsoSetQueue?: boolean; replaceQueue?: Song[]; startIdx?: number } = {}) => {
+    midPlayRetryRef.current = { songId: song.id, tried: new Set(song.lxSource ? [song.lxSource] : []), busy: false };
     const { alsoSetQueue = true, replaceQueue, startIdx } = opts;
 
     if (replaceQueue) {

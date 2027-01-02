@@ -7,8 +7,41 @@ import { useOS } from '../context/OSContext';
 import type { CharacterProfile } from '../types';
 import {
   loadBody, BODY_EVENT, upsertBodyDay, deleteBodyDay, isBodyInjectOn, setBodyInjectOn, readHealthShot, fileToDataUrl, importHealthExportText,
+  getTermuxBridgeUrl, setTermuxBridgeUrl, isTermuxAutoSyncOn, setTermuxAutoSyncOn, getTermuxLastSyncAt, syncFromTermuxBridge,
   dateKey, shiftDate, fmtDur, describeDay, noahGlance, sendGlanceToChat, type BodyDay,
 } from '../utils/bodyLog';
+
+const SleepStageBar: React.FC<{ d: BodyDay }> = ({ d }) => {
+  const deep = d.deepMin || 0;
+  const light = d.lightMin || 0;
+  const rem = d.remMin || 0;
+  const awake = d.awakeMin || 0;
+  const total = deep + light + rem + awake;
+  if (!total) return null;
+  const segs = [
+    { label: '深睡', val: deep, color: '#425294' },
+    { label: '浅睡', val: light, color: '#7c92cf' },
+    { label: 'REM', val: rem, color: '#8f6ec7' },
+    { label: '清醒', val: awake, color: '#d99a6c' },
+  ].filter(x => x.val > 0);
+  return (
+    <div className="mt-2.5 pt-2.5 border-t" style={{ borderColor: C.line }}>
+      <div className="flex h-2.5 w-full overflow-hidden rounded-full gap-[1px]">
+        {segs.map(s => (
+          <div key={s.label} style={{ width: `${(s.val / total) * 100}%`, background: s.color }} title={`${s.label} ${fmtDur(s.val)}`} />
+        ))}
+      </div>
+      <div className="flex flex-wrap gap-x-3 gap-y-1 mt-1.5 text-[10.5px]" style={{ color: C.muted }}>
+        {segs.map(s => (
+          <span key={s.label} className="inline-flex items-center gap-1">
+            <i className="w-2 h-2 rounded-full inline-block" style={{ background: s.color }} />
+            {s.label} <b className="font-medium" style={{ color: C.ink }}>{fmtDur(s.val)}</b>
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+};
 
 const C = { bg: '#f3f5f1', card: '#ffffff', ink: '#26302a', muted: '#7d877f', faint: '#b8c1ba', line: '#e2e7e1', sleep: '#5b6fa8', step: '#4f8a63', warm: '#c9774f' };
 
@@ -89,8 +122,32 @@ const BodyApp: React.FC = () => {
   const [edit, setEdit] = useState<string | null>(null);
   const [glance, setGlance] = useState('');
   const [picked, setPicked] = useState<string | null>(null);
+  const [termuxOpen, setTermuxOpen] = useState(false);
+  const [termuxUrl, setTermuxUrl] = useState(getTermuxBridgeUrl());
+  const [termuxAuto, setTermuxAuto] = useState(isTermuxAutoSyncOn());
+  const [termuxLast, setTermuxLast] = useState(getTermuxLastSyncAt());
   const fileRef = useRef<HTMLInputElement>(null);
   const csvRef = useRef<HTMLInputElement>(null);
+
+  const runTermuxSync = async (forceSync: boolean, silent = false) => {
+    if (!silent) setBusy(forceSync ? '正在让 Termux 拉手环最新数据…' : '正在从 Termux 同步…');
+    try {
+      const r = await syncFromTermuxBridge({ forceSync, days: 7 });
+      setTermuxLast(r.updatedAt);
+      if (!silent) addToast?.(`已同步小米手环 11 最近 ${r.count} 天数据`, 'success');
+    } catch (e: any) {
+      if (!silent) addToast?.(`没连上 Termux（请确认桥脚本已启动）：${e?.message || e}`, 'error');
+    } finally {
+      if (!silent) setBusy('');
+    }
+  };
+
+  // 开启自动同步后，每次打开「身体」页静默拉取（距上次超过 15 分钟才触发，Termux 没开不打扰）
+  useEffect(() => {
+    if (!isTermuxAutoSyncOn()) return;
+    if (Date.now() - getTermuxLastSyncAt() < 15 * 60 * 1000) return;
+    void runTermuxSync(false, true);
+  }, []);
   const char: CharacterProfile | undefined = (characters || []).find((c: CharacterProfile) => c.id === activeCharacterId) || characters?.[0];
   const userName = userProfile?.name || '我';
   const today = dateKey();
@@ -179,15 +236,37 @@ const BodyApp: React.FC = () => {
           </div>
           <div className="flex gap-2">
             <Stat label="昨晚睡眠" value={fmtDur(t?.sleepMin)} sub={t?.bedtime || t?.wake ? `${t?.bedtime || '?'} → ${t?.wake || '?'}` : (t?.deepMin ? `深睡 ${fmtDur(t.deepMin)}` : undefined)} color={C.sleep} />
-            <Stat label="步数" value={t?.steps != null ? t.steps.toLocaleString('en-US') : ''} sub={y?.steps != null ? `昨天 ${y.steps.toLocaleString('en-US')}` : undefined} color={C.step} />
-            <Stat label="静息心率" value={t?.restingHr ? String(t.restingHr) : ''} sub={t?.stress ? `压力 ${t.stress}` : undefined} color={C.warm} />
+            <Stat label="步数" value={t?.steps != null ? t.steps.toLocaleString('en-US') : ''} sub={t?.calories ? `${Math.round(t.calories)} kcal` : (y?.steps != null ? `昨天 ${y.steps.toLocaleString('en-US')}` : undefined)} color={C.step} />
+            <Stat label="静息心率" value={t?.restingHr ? String(t.restingHr) : ''} sub={t?.stress ? `压力 ${t.stress}${t?.spo2 ? ` · 血氧${t.spo2}%` : ''}` : (t?.spo2 ? `血氧 ${t.spo2}%` : undefined)} color={C.warm} />
           </div>
+          {t && <SleepStageBar d={t} />}
           {t?.feel && <div className="text-[12px] mt-2" style={{ color: C.muted }}>「{t.feel}」</div>}
           <div className="flex gap-2 mt-3">
-            <button onClick={() => fileRef.current?.click()} className="flex-[2] py-2.5 rounded-xl text-sm font-medium text-white" style={{ background: C.step }}>截图识别</button>
-            <button onClick={() => csvRef.current?.click()} className="flex-[2] py-2.5 rounded-xl text-sm" style={{ background: '#e8ecf6', color: C.sleep }}>导 CSV</button>
-            <button onClick={() => setEdit(today)} className="flex-[1.5] py-2.5 rounded-xl text-sm" style={{ background: '#eef1ed', color: C.ink }}>手动记</button>
+            <button onClick={() => void runTermuxSync(true)} disabled={!!busy} className="flex-[2] py-2.5 rounded-xl text-sm font-medium text-white disabled:opacity-50" style={{ background: C.sleep }}>同步手环</button>
+            <button onClick={() => fileRef.current?.click()} className="flex-[1.6] py-2.5 rounded-xl text-sm" style={{ background: '#e3efe6', color: C.step }}>截图</button>
+            <button onClick={() => csvRef.current?.click()} className="flex-[1.6] py-2.5 rounded-xl text-sm" style={{ background: '#eef1ed', color: C.ink }}>CSV</button>
+            <button onClick={() => setEdit(today)} className="flex-[1.4] py-2.5 rounded-xl text-sm" style={{ background: '#eef1ed', color: C.ink }}>手动</button>
           </div>
+          <div className="flex items-center justify-between mt-2 text-[10.5px]" style={{ color: C.muted }}>
+            <span>{termuxLast ? `上次手环同步：${new Date(termuxLast).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}` : '点「同步手环」直连手机 Termux'}</span>
+            <button onClick={() => setTermuxOpen(v => !v)} style={{ color: C.sleep }}>{termuxOpen ? '收起设置' : 'Termux 自动同步设置'}</button>
+          </div>
+          {termuxOpen && (
+            <div className="mt-2 p-3 rounded-xl space-y-2 text-[11px]" style={{ background: '#f7f9f6', border: `1px solid ${C.line}` }}>
+              <label className="flex items-center justify-between">
+                <span>打开「身体」页时自动静默同步</span>
+                <input type="checkbox" checked={termuxAuto} onChange={e => { setTermuxAuto(e.target.checked); setTermuxAutoSyncOn(e.target.checked); }} />
+              </label>
+              <div className="flex items-center gap-2">
+                <span style={{ color: C.muted }}>桥地址</span>
+                <input value={termuxUrl} onChange={e => setTermuxUrl(e.target.value)} onBlur={() => setTermuxBridgeUrl(termuxUrl)}
+                  className="flex-1 px-2 py-1 rounded-lg border text-[11px] font-mono bg-white" style={{ borderColor: C.line }} />
+              </div>
+              <div className="text-[10px] leading-relaxed" style={{ color: C.muted }}>
+                只连本机 127.0.0.1（仅允许 SullyOS 页面读取），不经任何第三方服务器。
+              </div>
+            </div>
+          )}
           <input ref={fileRef} type="file" accept="image/*" multiple className="hidden" onChange={e => onFiles(e.target.files)} />
           <input ref={csvRef} type="file" accept=".csv,.json,text/csv,application/json" className="hidden" onChange={e => onCsvFile(e.target.files?.[0])} />
           <div className="text-[10.5px] mt-2 leading-relaxed" style={{ color: C.muted }}>
@@ -247,6 +326,7 @@ const BodyApp: React.FC = () => {
                 </div>
               </div>
               <div className="text-[12px] mt-1 leading-relaxed" style={{ color: C.muted }}>{pd ? (describeDay(pd).join('；') || '没有数据') : '这天没有记录'}</div>
+              {pd && <SleepStageBar d={pd} />}
             </div>
           )}
         </div>

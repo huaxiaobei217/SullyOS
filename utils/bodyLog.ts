@@ -21,14 +21,18 @@ export interface BodyDay {
   steps?: number;
   sleepMin?: number;         // 总睡眠分钟
   deepMin?: number;          // 深睡分钟
+  lightMin?: number;         // 浅睡分钟
+  remMin?: number;           // REM 快速眼动分钟
+  awakeMin?: number;         // 夜间清醒分钟
   bedtime?: string;          // HH:MM
   wake?: string;             // HH:MM
   restingHr?: number;
   avgHr?: number;
   maxHr?: number;
-  stress?: number;           // 荣耀的压力值 1-99
+  stress?: number;           // 压力值 1-99
   spo2?: number;             // 血氧 %
   calories?: number;         // 活动热量 kcal
+  distanceKm?: number;       // 步行距离 km
   exerciseMin?: number;      // 中高强度 / 锻炼分钟
   period?: boolean;          // 生理期
   feel?: string;             // 一句话状态（头疼、很累……）
@@ -52,7 +56,7 @@ const saveBody = (all: Record<string, BodyDay>) => {
   try { window.dispatchEvent(new Event(BODY_EVENT)); } catch { /* ignore */ }
 };
 
-const FIELDS: (keyof BodyDay)[] = ['steps', 'sleepMin', 'deepMin', 'bedtime', 'wake', 'restingHr', 'avgHr', 'maxHr', 'stress', 'spo2', 'calories', 'exerciseMin', 'period', 'feel'];
+const FIELDS: (keyof BodyDay)[] = ['steps', 'sleepMin', 'deepMin', 'lightMin', 'remMin', 'awakeMin', 'bedtime', 'wake', 'restingHr', 'avgHr', 'maxHr', 'stress', 'spo2', 'calories', 'distanceKm', 'exerciseMin', 'period', 'feel'];
 
 /** 合并一天的数据：新给的字段覆盖旧的，没给的保留 */
 export function upsertBodyDay(date: string, patch: Partial<BodyDay>) {
@@ -86,6 +90,53 @@ export function deleteBodyDay(date: string) {
 export const isBodyInjectOn = () => read<boolean>(LS_INJECT, true);
 export const setBodyInjectOn = (on: boolean) => { write(LS_INJECT, on); try { window.dispatchEvent(new Event(BODY_EVENT)); } catch { /* ignore */ } };
 
+/* ───────── Termux 小米手环 11 本地自动同步 ───────── */
+const LS_TERMUX_URL = 'sully_body_termux_url_v1';
+const LS_TERMUX_AUTO = 'sully_body_termux_auto_v1';
+const LS_TERMUX_LAST = 'sully_body_termux_last_v1';
+
+export const getTermuxBridgeUrl = (): string => {
+  try { return (localStorage.getItem(LS_TERMUX_URL) || 'http://127.0.0.1:8765').trim().replace(/\/+$/, ''); } catch { return 'http://127.0.0.1:8765'; }
+};
+export const setTermuxBridgeUrl = (url: string) => {
+  try { localStorage.setItem(LS_TERMUX_URL, url.trim().replace(/\/+$/, '') || 'http://127.0.0.1:8765'); } catch { /* ignore */ }
+};
+export const isTermuxAutoSyncOn = (): boolean => read<boolean>(LS_TERMUX_AUTO, false);
+export const setTermuxAutoSyncOn = (on: boolean) => write(LS_TERMUX_AUTO, on);
+export const getTermuxLastSyncAt = (): number => read<number>(LS_TERMUX_LAST, 0);
+
+/** 从 Termux 本地桥拉取小米手环 11 数据（含详细睡眠分期/心率/压力/步数/热量） */
+export async function syncFromTermuxBridge(opts: { forceSync?: boolean; days?: number } = {}): Promise<{ count: number; updatedAt: number }> {
+  const base = getTermuxBridgeUrl();
+  const path = opts.forceSync ? `/sync?days=${opts.days || 7}` : `/today?days=${opts.days || 7}`;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), opts.forceSync ? 45000 : 6000);
+  try {
+    const res = await fetch(`${base}${path}`, { signal: ctrl.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const j = await res.json();
+    const list: any[] = Array.isArray(j?.days) ? j.days : [];
+    let count = 0;
+    for (const d of list) {
+      if (!d?.date || !/^\d{4}-\d{2}-\d{2}$/.test(String(d.date))) continue;
+      const patch: Partial<BodyDay> = {};
+      for (const f of FIELDS) {
+        const v = d[f];
+        if (v !== undefined && v !== null && v !== '') (patch as any)[f] = v;
+      }
+      if (Object.keys(patch).length > 0) {
+        upsertBodyDay(String(d.date), patch);
+        count++;
+      }
+    }
+    const now = Date.now();
+    write(LS_TERMUX_LAST, now);
+    return { count, updatedAt: now };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /* ───────── 文字 ───────── */
 
 export const fmtDur = (min?: number) => {
@@ -99,10 +150,16 @@ export function describeDay(d: BodyDay): string[] {
   if (d.sleepMin) {
     let s = `睡了${fmtDur(d.sleepMin)}`;
     if (d.bedtime || d.wake) s += `（${d.bedtime || '?'} 睡，${d.wake || '?'} 醒）`;
-    if (d.deepMin) s += `，深睡${fmtDur(d.deepMin)}`;
+    const stages: string[] = [];
+    if (d.deepMin) stages.push(`深睡${fmtDur(d.deepMin)}`);
+    if (d.lightMin) stages.push(`浅睡${fmtDur(d.lightMin)}`);
+    if (d.remMin) stages.push(`REM${fmtDur(d.remMin)}`);
+    if (d.awakeMin) stages.push(`清醒${d.awakeMin}分`);
+    if (stages.length) s += `，${stages.join(' / ')}`;
     out.push(s);
   } else if (d.bedtime || d.wake) out.push(`${d.bedtime ? d.bedtime + ' 睡' : ''}${d.bedtime && d.wake ? '，' : ''}${d.wake ? d.wake + ' 醒' : ''}`);
-  if (d.steps != null) out.push(`走了${d.steps.toLocaleString('en-US')}步`);
+  if (d.steps != null) out.push(`走了${d.steps.toLocaleString('en-US')}步${d.distanceKm ? `（${d.distanceKm.toFixed(1)}公里）` : ''}`);
+  if (d.calories) out.push(`活动消耗${Math.round(d.calories)}千卡`);
   if (d.exerciseMin) out.push(`运动${fmtDur(d.exerciseMin)}`);
   if (d.restingHr) out.push(`静息心率${d.restingHr}`);
   if (d.stress) out.push(`压力值${d.stress}${d.stress >= 60 ? '（偏高）' : ''}`);
