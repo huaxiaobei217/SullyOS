@@ -1224,6 +1224,47 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             }
             return done({ ok: true, action: 'timer', song: ctrlStateRef.current.current });
           }
+          if (d.action === 'playlist') {
+            const raw = String(d.query || '').trim();
+            const sepMatch = raw.split(/\s*(?:::|：：)\s*/);
+            const plName = (sepMatch.length >= 2 ? sepMatch[0] : `${who}挑的歌`).trim().slice(0, 24) || `${who}挑的歌`;
+            const listStr = sepMatch.length >= 2 ? sepMatch.slice(1).join(' ') : raw;
+            const queries = listStr.split(/[;；、\n]+/).map(x => x.trim()).filter(Boolean).slice(0, 10);
+            if (!queries.length) return done({ ok: false, action: 'playlist', reason: 'empty' });
+            const { searchSongs } = await import('../utils/music/search');
+            const { loadPlaylists, savePlaylists, createPlaylist } = await import('../utils/music/lxList');
+            const resolved: Song[] = [];
+            for (const q of queries) {
+              const cleanQ = q.replace(/\s*[—–-]\s*/g, ' ').trim();
+              let found: Song | null = null;
+              for (const src of ['wy', 'kw', 'kg'] as const) {
+                try {
+                  const hits = await searchSongs(src, cleanQ, 1, ctrlStateRef.current.cfg);
+                  if (hits?.length) { found = hits[0]; break; }
+                } catch { /* next source */ }
+              }
+              if (!found) {
+                const r = await musicApi.search(ctrlStateRef.current.cfg, cleanQ).catch(() => null);
+                const x = r?.result?.songs?.[0];
+                if (x) found = {
+                  id: x.id, name: x.name,
+                  artists: (x.ar || x.artists || []).map((t: any) => t.name).join(' / '),
+                  album: x.al?.name || x.album?.name || '',
+                  albumPic: toHttps(x.al?.picUrl || x.album?.picUrl || ''),
+                  duration: (x.dt || x.duration || 0) / 1000, fee: x.fee ?? 0,
+                } as Song;
+              }
+              if (found && !resolved.some(s => s.id === found!.id)) resolved.push(found);
+            }
+            if (!resolved.length) return done({ ok: false, action: 'playlist', reason: 'notfound' });
+            const created = createPlaylist(plName);
+            const all = loadPlaylists().map(p => p.id === created.id ? { ...p, songs: resolved, origin: `${who}挑的`, updatedAt: Date.now() } : p);
+            savePlaylists(all);
+            await playSong(resolved[0], { alsoSetQueue: true, replaceQueue: resolved, startIdx: 0 });
+            if (d.charId) addListeningPartner(d.charId, { sticky: true });
+            toast(`${who}建好了歌单《${plName}》（${resolved.length} 首）并开始播放`, 'success');
+            return done({ ok: true, action: 'playlist', song: { ...resolved[0], name: `${plName} · ${resolved[0].name}` } });
+          }
           // play
           let song: Song | null = d.song ? { ...(d.song as Song) } : null;
           if (!song && d.query) {

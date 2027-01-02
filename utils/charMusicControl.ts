@@ -11,8 +11,8 @@
 import type { CharacterProfile } from '../types';
 import { buildSongPool, resolveSongPick, type PoolSong } from './charSongPicks';
 
-export type MusicCtrlAction = 'play' | 'pause' | 'resume' | 'next' | 'prev' | 'timer';
-export const MUSIC_CTRL_RE = /\[\[MUSIC_CTRL:\s*(play|pause|resume|next|prev|timer)\s*(?:\|\s*([^\]]*?))?\s*\]\]/i;
+export type MusicCtrlAction = 'play' | 'pause' | 'resume' | 'next' | 'prev' | 'timer' | 'playlist';
+export const MUSIC_CTRL_RE = /\[\[MUSIC_CTRL:\s*(play|pause|resume|next|prev|timer|playlist)\s*(?:\|\s*([^\]]*?))?\s*\]\]/i;
 export const MUSIC_CTRL_GLOBAL_RE = /\[\[MUSIC_CTRL:[^\]]*\]\]/gi;
 export const MUSIC_CTRL_EVENT = 'sully:char-music-control';
 export const MUSIC_CTRL_LOG_EVENT = 'sully:char-music-control-log';
@@ -36,7 +36,7 @@ export function requestMusicControl(char: Pick<CharacterProfile, 'id' | 'name'> 
     const finish = (r: CtrlResult) => { if (done) return; done = true; clearTimeout(t); if (r.ok) logControl(char.id, r); resolve(r); };
     const t = setTimeout(() => finish({ ok: false, action, reason: 'timeout' }), 8000);
     try {
-      window.dispatchEvent(new CustomEvent<CtrlRequest>(MUSIC_CTRL_EVENT, { detail: { charId: char.id, charName: (char.name || '').split(/[·・\s]/)[0], action, song, query: arg.replace(/\s*[—–-]\s*.*$/, '').trim(), resolve: finish } }));
+      window.dispatchEvent(new CustomEvent<CtrlRequest>(MUSIC_CTRL_EVENT, { detail: { charId: char.id, charName: (char.name || '').split(/[·・\s]/)[0], action, song, query: action === 'playlist' ? arg.trim() : arg.replace(/\s*[—–-]\s*.*$/, '').trim(), resolve: finish } }));
     } catch { finish({ ok: false, action, reason: 'dispatch' }); }
   });
 }
@@ -56,10 +56,10 @@ function logControl(charId: string, r: CtrlResult) {
   } catch { /* ignore */ }
 }
 
-export const ctrlVerb = (a: MusicCtrlAction) => a === 'play' ? '放了' : a === 'pause' ? '暂停了' : a === 'resume' ? '接着放了' : a === 'prev' ? '切回了' : a === 'timer' ? '定好了定时' : '切到了';
+export const ctrlVerb = (a: MusicCtrlAction) => a === 'play' ? '放了' : a === 'pause' ? '暂停了' : a === 'resume' ? '接着放了' : a === 'prev' ? '切回了' : a === 'timer' ? '定好了定时' : a === 'playlist' ? '建好了歌单' : '切到了';
 
 const shuffle = <T,>(a: T[]): T[] => { const b = a.slice(); for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; } return b; };
-const TALKS = /歌|放|切|停|暂停|关掉|音乐|听|定时|晚安|bgm|music|song|play|pause|timer/i;
+const TALKS = /歌|放|切|停|暂停|关掉|音乐|听|定时|晚安|歌单|挑几首|陪睡|伴奏|bgm|music|song|play|pause|timer|playlist/i;
 
 /**
  * 给他看的那段。她提到歌 / 放 / 切 / 停 / 定时的时候一定给；否则距他上次自己动手超过 6 小时、三成概率给一次，
@@ -90,5 +90,6 @@ ${state}。
 - \`[[MUSIC_CTRL:play|歌名]]\` 放一首。${sample ? `优先从你手边的歌里挑：\n${sample}\n` : skipSample ? '歌名可直接从上面手边歌单里挑；' : '优先从你手边的歌里挑；'}她点名的歌也可以直接写歌名
 - \`[[MUSIC_CTRL:pause]]\` 暂停　\`[[MUSIC_CTRL:resume]]\` 继续　\`[[MUSIC_CTRL:next]]\` 下一首　\`[[MUSIC_CTRL:prev]]\` 上一首
 - \`[[MUSIC_CTRL:timer|30]]\` 定时关闭（分钟数，或填 \`song\` 播完这首停，填 \`off\` 取消）
-什么时候用：她叫你放、叫你切、叫你关、叫你定时，就照做，不用问。她说要睡了、要开会、要出门，可以顺手帮她停或定个时。没人叫你就很少自己动，要有理由，一天最多一两次。一次只写一个指令，写了就当已经做了，别再问「要不要我放」。`;
+- \`[[MUSIC_CTRL:playlist|歌单名::歌名1;歌名2;歌名3]]\` 直接在她「音乐 App」里建一个新歌单并自动搜索加进去、从第一首开始放（适合她要你建歌单、挑陪睡纯音乐或一次推荐几首歌）
+什么时候用：她叫你放、叫你切、叫你关、叫你定时、叫你建歌单/挑几首歌时，就照做，不用问。她说要睡了、要开会、要出门，可以顺手帮她停或定个时。没人叫你就很少自己动，要有理由，一天最多一两次。一次只写一个指令，写了就当已经做了，别再问「要不要我放」。`;
 }

@@ -14,7 +14,7 @@ import { startNoise, NOISE_NAMES, NOISE_KINDS, type NoiseKind, type NoisePlayer 
 import { voiceLanguageLabel } from '../utils/voiceLanguage';
 import { DB } from '../utils/db';
 import {
-  loadFootnote, updateFootnote, FOOTNOTE_CHANGED_EVENT, dropCards, QA_BANK, generateQuestion, answerQuestion,
+  loadFootnote, updateFootnote, FOOTNOTE_CHANGED_EVENT, dropCards, QA_BANK, generateQuestion, answerQuestion, callAsChar,
   RADIO_CHANNELS, RADIO_LENGTHS, PURE_MUSIC_PRESETS,
   loadRadioLength, saveRadioLength, loadChannelNote, saveChannelNote, buildSleepScriptNote,
   playRadio, addUserNote, addUserReply, replyToNote, threadOf, parseRadioSegments,
@@ -693,8 +693,45 @@ const RadioTab: React.FC<{ char: any; apiConfig: any; pieces: RadioPiece[]; onEr
   useEffect(() => { try { localStorage.setItem('sully_sleep_bg_mode_v1', bgMode); } catch { /* ignore */ } }, [bgMode]);
   const [presetBusy, setPresetBusy] = useState<string>('');
   const [presetMsg, setPresetMsg] = useState<string>('');
+  const [charPickingBgm, setCharPickingBgm] = useState(false);
+  const [charBgmNote, setCharBgmNote] = useState('');
   const startedMusicBySleepRef = useRef(false);
   const userPlaylists = useMemo(() => getUserPlaylistsFull().filter(pl => pl.songs.length > 0), [sleepPanel]);
+
+  const askCharPickSleepBgm = async () => {
+    if (charPickingBgm || presetBusy) return;
+    setCharPickingBgm(true); setCharBgmNote(''); setPresetMsg('');
+    try {
+      const plHint = userPlaylists.length
+        ? `\n她音乐 App 里已有的歌单：${userPlaylists.map(p => `「${p.name}」`).join('、')}。`
+        : '';
+      const { text } = await callAsChar(
+        char,
+        apiConfig,
+        `现在是睡前，{{user}} 让你决定今晚电台哄睡时的背景伴奏（纯音乐 / 钢琴 / 安静轻音乐，或选她已有的合适歌单），她只管闭眼听。${plHint}
+请只输出一行 JSON：{"query":"适合在音乐软件搜索的纯音乐/钢琴关键词或具体曲名（如 德彪西 月光 / 坂本龙一 merry christmas mr lawrence / 雨声 钢琴 纯音乐）","reason":"你对她说的一句话理由，自然温柔不油腻，25字内"}`,
+        '挑一首或一组适合今晚陪我睡觉的背景伴奏吧。',
+        '电台·选陪睡BGM',
+        400,
+      );
+      const m = text.replace(/```(?:json)?/gi, '').match(/\{[\s\S]*\}/);
+      let query = '雨声 钢琴 纯音乐';
+      let reason = '';
+      if (m) {
+        try {
+          const j = JSON.parse(m[0]);
+          if (j?.query) query = String(j.query).trim().slice(0, 60);
+          if (j?.reason) reason = String(j.reason).trim().slice(0, 80);
+        } catch { /* fallback */ }
+      }
+      setCharBgmNote(`${char.name} 选了「${query}」${reason ? `：${reason}` : ''}`);
+      await playPureMusicPreset('__char__', query);
+    } catch (e: any) {
+      setCharBgmNote(`没选成功：${e?.message || e}`);
+    } finally {
+      setCharPickingBgm(false);
+    }
+  };
 
   const playPureMusicPreset = async (label: string, query: string) => {
     if (presetBusy) return;
@@ -1107,6 +1144,20 @@ const RadioTab: React.FC<{ char: any; apiConfig: any; pieces: RadioPiece[]; onEr
 
               {bgMode === 'music' && (
                 <div className="space-y-2.5">
+                  <button
+                    onClick={() => void askCharPickSleepBgm()}
+                    disabled={charPickingBgm || !!presetBusy}
+                    className="w-full py-2 px-3 rounded-xl text-[11.5px] font-medium flex items-center justify-center gap-1.5 disabled:opacity-50 active:scale-[0.98]"
+                    style={{ background: 'rgba(185,135,90,0.22)', border: '1px solid rgba(215,165,112,0.55)', color: '#fff3df' }}
+                  >
+                    <Sparkle size={13} weight="fill" />
+                    {charPickingBgm ? `${char.name} 正在挑今晚的陪睡伴奏…` : `让 ${char.name} 挑今晚的陪睡伴奏`}
+                  </button>
+                  {charBgmNote && (
+                    <div className="text-[11px] leading-relaxed px-2.5 py-1.5 rounded-xl" style={{ background: 'rgba(185,135,90,0.1)', color: '#f3ddc0' }}>
+                      {charBgmNote}
+                    </div>
+                  )}
                   <div>
                     <div className="text-[10.5px] opacity-55 mb-1.5">纯音乐 / 钢琴预设（走你的音源搜播，无版权限制）</div>
                     <div className="flex flex-wrap gap-1.5">
