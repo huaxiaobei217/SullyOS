@@ -23,9 +23,11 @@ import {
   loadCatBudgets, saveCatBudgets,
   loadGoals, saveGoals,
   loadRecurring, saveRecurring,
-  loadTemplates, saveTemplates,
-  evalLedgerExpr, computeAccountBalances, parseLedgerCsvImport,
+  loadTemplates, saveTemplates, resetDefaultTemplates,
+  loadTransfers, saveTransfers,
+  evalLedgerExpr, computeAccountBalances, parseLedgerCsvImport, parseNaturalLedgerText,
   type LedgerAccount, type SavingsGoal, type RecurringBill, type QuickTemplate, type TxExtra,
+  type LedgerTransfer, type ParsedNaturalEntry,
 } from '../utils/ledgerExtra';
 import TokenImg from '../components/os/TokenImg';
 
@@ -101,8 +103,14 @@ const LedgerApp: React.FC = () => {
   const [goals, setGoals] = useState<SavingsGoal[]>(() => loadGoals());
   const [recurring, setRecurring] = useState<RecurringBill[]>(() => loadRecurring());
   const [templates, setTemplates] = useState<QuickTemplate[]>(() => loadTemplates());
+  const [transfers, setTransfers] = useState<LedgerTransfer[]>(() => loadTransfers());
+  const [statsScope, setStatsScope] = useState<'month' | 'year'>('month');
 
   const [adding, setAdding] = useState(false);
+  const [addingDate, setAddingDate] = useState<string>('');
+  const [smartOpen, setSmartOpen] = useState(false);
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [addingTpl, setAddingTpl] = useState(false);
   const [editing, setEditing] = useState<BankTransaction | null>(null);
   const [editingGoal, setEditingGoal] = useState<SavingsGoal | 'new' | null>(null);
   const [editingBill, setEditingBill] = useState<RecurringBill | 'new' | null>(null);
@@ -192,9 +200,39 @@ const LedgerApp: React.FC = () => {
     });
   }, [txs, month]);
 
-  const accSummary = useMemo(() => computeAccountBalances(accounts, txs, extras), [accounts, txs, extras]);
+  const accSummary = useMemo(() => computeAccountBalances(accounts, txs, extras, transfers), [accounts, txs, extras, transfers]);
   const accMap = useMemo(() => new Map(accounts.map(a => [a.id, a])), [accounts]);
   const pendingBills = useMemo(() => recurring.filter(b => b.lastPostedMonth !== month), [recurring, month]);
+
+  // 全年汇总（分析页切到「全年」时用）
+  const yearStr = month.slice(0, 4);
+  const inYear = useMemo(() => txs.filter(t => t.dateStr.startsWith(yearStr)), [txs, yearStr]);
+  const yearSpent = sumMoney(inYear.filter(isExpense).map(t => t.amount));
+  const yearEarned = sumMoney(inYear.filter(t => !isExpense(t)).map(t => t.amount));
+  const yearMonthly = useMemo(() => Array.from({ length: 12 }, (_, i) => {
+    const mk = `${yearStr}-${String(i + 1).padStart(2, '0')}`;
+    const list = inYear.filter(t => t.dateStr.startsWith(mk));
+    return {
+      m: mk,
+      label: `${i + 1}`,
+      out: sumMoney(list.filter(isExpense).map(t => t.amount)),
+      inn: sumMoney(list.filter(t => !isExpense(t)).map(t => t.amount)),
+    };
+  }), [inYear, yearStr]);
+  const yearCats = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const t of inYear.filter(isExpense)) m.set(catOf(t), (m.get(catOf(t)) || 0) + t.amount);
+    return [...m.entries()].map(([k, v]) => ({ k, v: roundMoney(v) })).sort((a, b) => b.v - a.v);
+  }, [inYear]);
+  const tagTotals = useMemo(() => {
+    const src = statsScope === 'year' ? inYear : inMonth;
+    const m = new Map<string, number>();
+    for (const t of src.filter(isExpense)) {
+      const tg = extras[t.id]?.tag;
+      if (tg) m.set(tg, roundMoney((m.get(tg) || 0) + t.amount));
+    }
+    return [...m.entries()].sort((a, b) => b[1] - a[1]);
+  }, [statsScope, inYear, inMonth, extras]);
 
   const save = async (tx: BankTransaction, extra?: TxExtra) => {
     await DB.saveTransaction(tx);
@@ -428,9 +466,14 @@ const LedgerApp: React.FC = () => {
                 </button>
               )}
               {selectedDay && (
-                <button onClick={() => setSelectedDay('')} className="shrink-0 px-2.5 py-1 rounded-full text-[11px]" style={{ background: C.accentSoft, color: C.accent }}>
-                  {selectedDay.slice(5)} ×
-                </button>
+                <>
+                  <button onClick={() => setSelectedDay('')} className="shrink-0 px-2.5 py-1 rounded-full text-[11px]" style={{ background: C.accentSoft, color: C.accent }}>
+                    {selectedDay.slice(5)} ×
+                  </button>
+                  <button onClick={() => { setAddingDate(selectedDay); setAdding(true); }} className="shrink-0 px-2.5 py-1 rounded-full text-[11px] font-medium" style={{ background: C.ink, color: '#fff' }}>
+                    ＋ 补记那天
+                  </button>
+                </>
               )}
             </div>
 
@@ -513,6 +556,89 @@ const LedgerApp: React.FC = () => {
         {/* ── Tab 2: 分析 & 趋势 ── */}
         {tab === 'stats' && (
           <div className="space-y-3">
+            {/* 本月 / 全年切换 */}
+            <div className="flex items-center justify-between">
+              <div className="flex gap-1 p-0.5 rounded-full text-[11.5px]" style={{ background: C.deep }}>
+                {([['month', `${Number(month.slice(5))} 月`], ['year', `${yearStr} 全年`]] as const).map(([k, l]) => (
+                  <button key={k} onClick={() => setStatsScope(k)} className="px-3.5 py-1 rounded-full"
+                    style={{ background: statsScope === k ? C.card : 'transparent', fontWeight: statsScope === k ? 600 : 400, color: statsScope === k ? C.ink : C.muted }}>
+                    {l}
+                  </button>
+                ))}
+              </div>
+              <span className="text-[10.5px]" style={{ color: C.faint }}>{statsScope === 'year' ? `${inYear.length} 笔` : `${inMonth.length} 笔`}</span>
+            </div>
+
+            {statsScope === 'year' ? (
+              <>
+                <div className="rounded-3xl p-4" style={{ background: C.card, boxShadow: '0 2px 14px rgba(60,40,20,0.05)' }}>
+                  <div className="text-[11px]" style={{ color: C.muted }}>{yearStr} 全年支出</div>
+                  <div className="text-[28px] font-bold tracking-tight tabular-nums">¥{money(yearSpent)}</div>
+                  <div className="flex gap-4 mt-1 text-[11.5px]" style={{ color: C.muted }}>
+                    <span>收入 <b style={{ color: C.income }}>¥{money(yearEarned)}</b></span>
+                    <span>结余 <b style={{ color: yearEarned - yearSpent >= 0 ? C.income : C.accent }}>¥{money(yearEarned - yearSpent)}</b></span>
+                  </div>
+                </div>
+
+                <div className="rounded-2xl p-3.5" style={{ background: C.card }}>
+                  <div className="flex justify-between text-[12px] mb-3">
+                    <span className="font-semibold">12 个月收支</span>
+                    <span className="text-[10px]" style={{ color: C.muted }}>
+                      <i className="inline-block w-2 h-2 rounded-sm mr-1" style={{ background: C.accent }} />支出
+                      <i className="inline-block w-2 h-2 rounded-sm mx-1 ml-2" style={{ background: C.income }} />收入
+                    </span>
+                  </div>
+                  {(() => {
+                    const maxY = Math.max(1, ...yearMonthly.map(x => Math.max(x.out, x.inn)));
+                    return (
+                      <div className="flex items-end gap-1 h-24">
+                        {yearMonthly.map(x => (
+                          <button key={x.m} onClick={() => { setMonth(x.m); setStatsScope('month'); }} className="flex-1 flex flex-col items-center gap-1 h-full justify-end">
+                            <div className="flex items-end gap-[1px] justify-center h-16">
+                              <div className="w-1.5 rounded-t-sm" style={{ height: `${Math.max(x.out ? 4 : 1, (x.out / maxY) * 60)}px`, background: C.accent }} />
+                              <div className="w-1.5 rounded-t-sm" style={{ height: `${Math.max(x.inn ? 4 : 1, (x.inn / maxY) * 60)}px`, background: C.income }} />
+                            </div>
+                            <span className="text-[9px]" style={{ color: C.faint }}>{x.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                <div className="rounded-2xl p-3.5 space-y-2" style={{ background: C.card }}>
+                  <div className="text-[12px] font-semibold">全年分类排行</div>
+                  {!yearCats.length ? <div className="text-[11.5px]" style={{ color: C.faint }}>这一年还没有支出</div> : yearCats.map(c => {
+                    const yt = yearCats.reduce((a, b) => a + b.v, 0) || 1;
+                    return (
+                      <div key={c.k}>
+                        <div className="flex justify-between text-[11.5px] mb-1">
+                          <span>{CATS[c.k]?.emoji} {CATS[c.k]?.label}</span>
+                          <span className="tabular-nums">¥{money(c.v)} ({Math.round(c.v / yt * 100)}%)</span>
+                        </div>
+                        <div className="h-1.5 rounded-full overflow-hidden" style={{ background: C.deep }}>
+                          <div className="h-full rounded-full" style={{ width: `${Math.max(2, c.v / yt * 100)}%`, background: CATS[c.k]?.color || C.accent }} />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {tagTotals.length > 0 && (
+                  <div className="rounded-2xl p-3.5 space-y-2" style={{ background: C.card }}>
+                    <div className="text-[12px] font-semibold">全年标签统计（刚需 / 冲动 / 报销）</div>
+                    <div className="flex flex-wrap gap-2">
+                      {tagTotals.map(([tg, amt]) => (
+                        <div key={tg} className="px-3 py-1.5 rounded-xl text-[11.5px]" style={{ background: tg === '冲动' ? C.accentSoft : tg === '报销' ? '#eef3fc' : C.deep }}>
+                          <span>{tg}</span> <b className="tabular-nums ml-1">¥{money(amt)}</b>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
             {/* 诺亚看了看 */}
             {him && (
               <div className="rounded-2xl p-3.5" style={{ background: C.card }}>
@@ -635,6 +761,21 @@ const LedgerApp: React.FC = () => {
               ))}
               {!inMonth.some(isExpense) && <div className="text-[11.5px]" style={{ color: C.faint }}>还没有支出</div>}
             </div>
+
+            {tagTotals.length > 0 && (
+              <div className="rounded-2xl p-3.5 space-y-2" style={{ background: C.card }}>
+                <div className="text-[12px] font-semibold">本月标签统计（刚需 / 冲动 / 报销）</div>
+                <div className="flex flex-wrap gap-2">
+                  {tagTotals.map(([tg, amt]) => (
+                    <div key={tg} className="px-3 py-1.5 rounded-xl text-[11.5px]" style={{ background: tg === '冲动' ? C.accentSoft : tg === '报销' ? '#eef3fc' : C.deep }}>
+                      <span>{tg}</span> <b className="tabular-nums ml-1">¥{money(amt)}</b>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+              </>
+            )}
           </div>
         )}
 
@@ -654,7 +795,12 @@ const LedgerApp: React.FC = () => {
             <div className="rounded-2xl p-3.5 space-y-2" style={{ background: C.card }}>
               <div className="flex items-center justify-between">
                 <span className="text-[12.5px] font-semibold">我的账户</span>
-                <button onClick={() => setEditingAcc('new')} className="text-[11px]" style={{ color: C.accent }}>＋ 新增账户</button>
+                <div className="flex gap-2">
+                  {accounts.length >= 2 && (
+                    <button onClick={() => setTransferOpen(true)} className="text-[11px] px-2 py-0.5 rounded-full" style={{ background: C.deep, color: C.ink }}>⇄ 转账/还款</button>
+                  )}
+                  <button onClick={() => setEditingAcc('new')} className="text-[11px]" style={{ color: C.accent }}>＋ 新增账户</button>
+                </div>
               </div>
               {accounts.map(a => {
                 const bal = accSummary.balances[a.id] ?? 0;
@@ -673,6 +819,27 @@ const LedgerApp: React.FC = () => {
                 );
               })}
             </div>
+
+            {/* 账户间转账记录 */}
+            {transfers.length > 0 && (
+              <div className="rounded-2xl p-3.5 space-y-1.5" style={{ background: C.card }}>
+                <div className="text-[12px] font-semibold">最近转账 / 还款（不计收支）</div>
+                {transfers.slice(0, 8).map(tr => (
+                  <div key={tr.id} className="flex items-center gap-2 text-[11.5px] py-1 border-t" style={{ borderColor: C.line }}>
+                    <span className="flex-1 truncate">
+                      {accMap.get(tr.fromAccountId)?.name || '账户'} → {accMap.get(tr.toAccountId)?.name || '账户'}
+                      {tr.note ? ` · ${tr.note}` : ''}
+                    </span>
+                    <span className="text-[10px]" style={{ color: C.faint }}>{tr.dateStr.slice(5)}</span>
+                    <span className="tabular-nums font-medium">¥{money(tr.amount)}</span>
+                    <button onClick={() => {
+                      const next = transfers.filter(x => x.id !== tr.id);
+                      setTransfers(next); saveTransfers(next);
+                    }} className="opacity-45 px-1">×</button>
+                  </div>
+                ))}
+              </div>
+            )}
 
             {/* 心愿存钱罐（实用版，没有咖啡屋废话） */}
             <div className="rounded-2xl p-3.5 space-y-2.5" style={{ background: C.card }}>
@@ -778,19 +945,35 @@ const LedgerApp: React.FC = () => {
 
             {/* 常用快记 */}
             <div className="rounded-2xl p-3.5 space-y-2" style={{ background: C.card }}>
-              <div className="text-[12.5px] font-semibold">常用快记模板</div>
-              <div className="flex flex-wrap gap-1.5">
-                {templates.map(tpl => (
-                  <div key={tpl.id} className="flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px]" style={{ background: C.deep }}>
-                    <span>{CATS[tpl.category]?.emoji || '📌'} {tpl.label} ¥{tpl.amount}</span>
+              <div className="flex items-center justify-between">
+                <span className="text-[12.5px] font-semibold">常用快记模板</span>
+                <div className="flex gap-2">
+                  {templates.length === 0 && (
                     <button onClick={() => {
-                      const next = templates.filter(x => x.id !== tpl.id);
-                      setTemplates(next); saveTemplates(next);
-                    }} className="opacity-45 ml-0.5">×</button>
-                  </div>
-                ))}
+                      const next = resetDefaultTemplates();
+                      setTemplates(next);
+                      addToast?.('已恢复默认快记模板', 'info');
+                    }} className="text-[10.5px]" style={{ color: C.muted }}>恢复默认</button>
+                  )}
+                  <button onClick={() => setAddingTpl(true)} className="text-[11px]" style={{ color: C.accent }}>＋ 新增</button>
+                </div>
               </div>
-              <div className="text-[10.5px]" style={{ color: C.faint }}>点「记一笔」顶部就能一键套用，也可以在记账弹窗里把当前这笔存成模板。</div>
+              {templates.length === 0 ? (
+                <div className="text-[11.5px] py-2" style={{ color: C.faint }}>已清空，不会再自动恢复。想加的时候点右上「＋ 新增」就行。</div>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {templates.map(tpl => (
+                    <div key={tpl.id} className="flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px]" style={{ background: C.deep }}>
+                      <span>{CATS[tpl.category]?.emoji || INCOME_CATS[tpl.category]?.emoji || '📌'} {tpl.label} ¥{tpl.amount}</span>
+                      <button onClick={() => {
+                        const next = templates.filter(x => x.id !== tpl.id);
+                        setTemplates(next); saveTemplates(next);
+                      }} className="opacity-45 ml-0.5">×</button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="text-[10.5px]" style={{ color: C.faint }}>点「记一笔」顶部就能一键套用，也可以删光保持清爽。</div>
             </div>
 
             {/* 导入导出 */}
@@ -807,9 +990,13 @@ const LedgerApp: React.FC = () => {
         )}
       </div>
 
-      {/* 底部记一笔按钮 */}
-      <div className="absolute left-0 right-0 bottom-0 px-5 pt-2" style={{ paddingBottom: 'calc(var(--safe-bottom, 0px) + 0.9rem)', background: `linear-gradient(to top, ${C.bg} 72%, transparent)` }}>
-        <button onClick={() => setAdding(true)} className="w-full py-3 rounded-2xl text-white text-[14px] font-semibold shadow-lg active:scale-[0.98] transition-transform" style={{ background: C.ink }}>
+      {/* 底部双按钮：一句话识账 + 记一笔 */}
+      <div className="absolute left-0 right-0 bottom-0 px-4 pt-2 flex gap-2" style={{ paddingBottom: 'calc(var(--safe-bottom, 0px) + 0.9rem)', background: `linear-gradient(to top, ${C.bg} 72%, transparent)` }}>
+        <button onClick={() => setSmartOpen(true)} className="shrink-0 px-4 py-3 rounded-2xl text-[13.5px] font-semibold shadow-sm active:scale-[0.98] transition-transform"
+          style={{ background: C.accentSoft, color: C.accent, border: '1px solid #eccfbb' }}>
+          ✦ 文本识账
+        </button>
+        <button onClick={() => { setAddingDate(''); setAdding(true); }} className="flex-1 py-3 rounded-2xl text-white text-[14px] font-semibold shadow-lg active:scale-[0.98] transition-transform" style={{ background: C.ink }}>
           ＋ 记一笔
         </button>
       </div>
@@ -818,6 +1005,9 @@ const LedgerApp: React.FC = () => {
       {(adding || editing) && (
         <TxSheet
           tx={editing}
+          defaultDate={addingDate || today}
+          lastTx={txs[0]}
+          lastExtra={txs[0] ? extras[txs[0].id] : undefined}
           extra={editing ? extras[editing.id] : undefined}
           accounts={accounts}
           templates={templates}
@@ -826,9 +1016,62 @@ const LedgerApp: React.FC = () => {
             setTemplates(next); saveTemplates(next);
             addToast?.(`已存为快记「${tpl.label}」`, 'success');
           }}
-          onClose={() => { setAdding(false); setEditing(null); }}
-          onSave={async (tx, ex) => { await save(tx, ex); setAdding(false); setEditing(null); }}
+          onClose={() => { setAdding(false); setAddingDate(''); setEditing(null); }}
+          onSave={async (tx, ex) => { await save(tx, ex); setAdding(false); setAddingDate(''); setEditing(null); }}
           onDelete={editing ? async () => { await remove(editing.id); setEditing(null); addToast?.('已删除', 'info'); } : undefined}
+        />
+      )}
+
+      {smartOpen && (
+        <SmartParseSheet
+          today={today}
+          accounts={accounts}
+          him={him}
+          apiConfig={apiConfig}
+          onClose={() => setSmartOpen(false)}
+          onCommit={async (entries) => {
+            let n = 0;
+            for (const e of entries) {
+              const tx: BankTransaction = {
+                id: `tx-nl-${Date.now()}-${n}-${Math.floor(Math.random() * 1e3)}`,
+                type: e.type,
+                amount: roundMoney(e.amount),
+                category: e.category,
+                note: e.note,
+                timestamp: e.dateStr === today ? Date.now() + n : new Date(`${e.dateStr}T12:00:00`).getTime() + n,
+                dateStr: e.dateStr,
+              };
+              await save(tx, { accountId: e.accountId, tag: e.tag });
+              n++;
+            }
+            setSmartOpen(false);
+            addToast?.(`已自动识别并入账 ${n} 笔`, 'success');
+          }}
+        />
+      )}
+
+      {transferOpen && (
+        <TransferSheet
+          accounts={accounts}
+          today={today}
+          onClose={() => setTransferOpen(false)}
+          onSave={tr => {
+            const next = [tr, ...transfers];
+            setTransfers(next); saveTransfers(next); setTransferOpen(false);
+            addToast?.('转账已记录（不计收支）', 'success');
+          }}
+        />
+      )}
+
+      {addingTpl && (
+        <TemplateSheet
+          accounts={accounts}
+          onClose={() => setAddingTpl(false)}
+          onSave={tpl => {
+            const next = [tpl, ...templates].slice(0, 16);
+            setTemplates(next); saveTemplates(next); setAddingTpl(false);
+            addToast?.(`已添加快记「${tpl.label}」`, 'success');
+          }}
         />
       )}
 
@@ -884,6 +1127,9 @@ const LedgerApp: React.FC = () => {
 /* ───────── 记一笔 / 改一笔弹窗（支持 12.5+8 算式 + 账户 + 标签 + 快记） ───────── */
 const TxSheet: React.FC<{
   tx: BankTransaction | null;
+  defaultDate?: string;
+  lastTx?: BankTransaction;
+  lastExtra?: TxExtra;
   extra?: TxExtra;
   accounts: LedgerAccount[];
   templates: QuickTemplate[];
@@ -891,14 +1137,14 @@ const TxSheet: React.FC<{
   onClose: () => void;
   onSave: (tx: BankTransaction, ex: TxExtra) => void;
   onDelete?: () => void;
-}> = ({ tx, extra, accounts, templates, onSaveTemplate, onClose, onSave, onDelete }) => {
+}> = ({ tx, defaultDate, lastTx, lastExtra, extra, accounts, templates, onSaveTemplate, onClose, onSave, onDelete }) => {
   const [income, setIncome] = useState(tx ? !isExpense(tx) : false);
   const [expr, setExpr] = useState(tx ? String(tx.amount) : '');
   const [note, setNote] = useState(tx?.note || '');
   const [cat, setCat] = useState<string | null>(tx ? catOf(tx) : null);
   const [accountId, setAccountId] = useState(extra?.accountId || accounts[0]?.id || '');
   const [tag, setTag] = useState(extra?.tag || '');
-  const [date, setDate] = useState(tx?.dateStr || getLocalDateKey());
+  const [date, setDate] = useState(tx?.dateStr || defaultDate || getLocalDateKey());
   const [confirmDel, setConfirmDel] = useState(false);
 
   const table: Record<string, { emoji: string; label: string }> = income ? INCOME_CATS : CATS;
@@ -948,10 +1194,22 @@ const TxSheet: React.FC<{
               </button>
             ))}
           </div>
-          {!tx && amt && note.trim() && (
-            <button onClick={() => onSaveTemplate({ id: uid('tpl'), label: note.trim().slice(0, 6), amount: amt, type: income ? 'income' : 'expense', category: effCat, accountId, note: note.trim() })}
-              className="text-[11px]" style={{ color: C.accent }}>存为快记</button>
-          )}
+          <div className="flex items-center gap-2">
+            {!tx && lastTx && (
+              <button onClick={() => {
+                setIncome(!isExpense(lastTx));
+                setExpr(String(lastTx.amount));
+                setNote(lastTx.note || '');
+                setCat(catOf(lastTx));
+                if (lastExtra?.accountId) setAccountId(lastExtra.accountId);
+                if (lastExtra?.tag) setTag(lastExtra.tag);
+              }} className="text-[11px]" style={{ color: C.muted }}>复制上一笔</button>
+            )}
+            {!tx && amt && note.trim() && (
+              <button onClick={() => onSaveTemplate({ id: uid('tpl'), label: note.trim().slice(0, 6), amount: amt, type: income ? 'income' : 'expense', category: effCat, accountId, note: note.trim() })}
+                className="text-[11px]" style={{ color: C.accent }}>存为快记</button>
+            )}
+          </div>
         </div>
 
         <div className="flex items-baseline gap-1 border-b pb-1" style={{ borderColor: C.line }}>
@@ -1125,6 +1383,234 @@ const BillSheet: React.FC<{ bill: RecurringBill | null; accounts: LedgerAccount[
           <button disabled={!name.trim() || !(Number(amount) > 0)} onClick={() => onSave({ id: bill?.id || uid('rec'), name: name.trim(), amount: roundMoney(Number(amount)), type, category, accountId: accountId || undefined, dayOfMonth: Math.min(28, Math.max(1, Number(dayOfMonth) || 1)), lastPostedMonth: bill?.lastPostedMonth })}
             className="px-6 py-2 rounded-xl text-white text-[13px] font-semibold disabled:opacity-30" style={{ background: C.ink }}>保存</button>
         </div>
+      </div>
+    </div>
+  );
+};
+
+/* ───────── 一段话智能识账弹窗（零 token 本地拆解 + 可选 AI 拆解） ───────── */
+const SmartParseSheet: React.FC<{
+  today: string;
+  accounts: LedgerAccount[];
+  him?: CharacterProfile;
+  apiConfig: any;
+  onClose: () => void;
+  onCommit: (entries: ParsedNaturalEntry[]) => Promise<void>;
+}> = ({ today, accounts, him, apiConfig, onClose, onCommit }) => {
+  const [raw, setRaw] = useState('');
+  const [items, setItems] = useState<ParsedNaturalEntry[]>([]);
+  const [unmatched, setUnmatched] = useState<string[]>([]);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiErr, setAiErr] = useState('');
+
+  const runLocal = (text: string) => {
+    setRaw(text);
+    setAiErr('');
+    if (!text.trim()) { setItems([]); setUnmatched([]); return; }
+    const res = parseNaturalLedgerText(text, today, accounts, guessCat);
+    setItems(res.entries);
+    setUnmatched(res.unmatched);
+  };
+
+  const runAi = async () => {
+    if (!raw.trim() || !him || aiBusy) return;
+    setAiBusy(true); setAiErr('');
+    try {
+      const catList = Object.entries(CATS).map(([k, v]) => `${k}(${v.label})`).join('、');
+      const inCatList = Object.entries(INCOME_CATS).map(([k, v]) => `${k}(${v.label})`).join('、');
+      const accList = accounts.map(a => `${a.id}(${a.name})`).join('、');
+      const { text } = await callAsChar(
+        him, apiConfig,
+        `你是记账拆分助手，只输出 JSON 数组，不要任何解释和 markdown。
+每项格式：{"type":"expense或income","amount":数字,"note":"简短备注","category":"分类key","dateStr":"YYYY-MM-DD","accountId":"账户id或空","tag":"刚需/开心/报销/冲动/固定或空"}。
+支出分类：${catList}
+收入分类：${inCatList}
+账户：${accList}
+今天日期：${today}。`,
+        `把下面这段话拆成记账明细：\n${raw.trim()}`,
+        '账本·AI识账',
+        1200,
+      );
+      const m = text.replace(/```(?:json)?/gi, '').match(/\[[\s\S]*\]/);
+      if (!m) throw new Error('没识别出 JSON 数组');
+      const arr = JSON.parse(m[0]);
+      if (!Array.isArray(arr) || !arr.length) throw new Error('没有拆分出有效条目');
+      const parsed: ParsedNaturalEntry[] = arr
+        .map((x: any, i: number) => ({
+          key: `ai_${i}_${Date.now().toString(36)}`,
+          include: true,
+          type: x?.type === 'income' ? 'income' : 'expense',
+          amount: roundMoney(Math.abs(Number(x?.amount))),
+          note: String(x?.note || '记账').slice(0, 60),
+          category: String(x?.category || (x?.type === 'income' ? 'other_in' : 'other')),
+          dateStr: /^\d{4}-\d{2}-\d{2}$/.test(String(x?.dateStr || '')) ? String(x.dateStr) : today,
+          accountId: accounts.some(a => a.id === x?.accountId) ? String(x.accountId) : undefined,
+          tag: LEDGER_TAGS.includes(x?.tag) ? String(x.tag) : undefined,
+        }))
+        .filter(e => Number.isFinite(e.amount) && e.amount > 0);
+      if (!parsed.length) throw new Error('金额无效');
+      setItems(parsed);
+      setUnmatched([]);
+    } catch (e: any) {
+      setAiErr(`AI 拆分失败：${e?.message || e}`);
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const selected = items.filter(x => x.include && x.amount > 0);
+  const accMap = useMemo(() => new Map(accounts.map(a => [a.id, a])), [accounts]);
+
+  return (
+    <div className="absolute inset-0 z-50 flex items-end" style={{ background: 'rgba(0,0,0,0.32)' }} onClick={onClose}>
+      <div className="w-full rounded-t-3xl p-5 space-y-3 max-h-[88%] flex flex-col" style={{ background: C.card, paddingBottom: 'calc(var(--safe-bottom, 0px) + 1.2rem)' }} onClick={e => e.stopPropagation()}>
+        <div className="flex items-center justify-between">
+          <div className="text-[14.5px] font-semibold">✦ 一段话智能识账</div>
+          <button onClick={onClose} className="text-[12px]" style={{ color: C.muted }}>关闭</button>
+        </div>
+        <textarea
+          autoFocus
+          rows={3}
+          value={raw}
+          onChange={e => runLocal(e.target.value)}
+          placeholder={'直接粘一段话或多行（零 token 自动拆）\n例：今天早饭12，午饭外卖28.5支付宝，昨天吃火锅168 冲动，发工资6000银行卡'}
+          className="w-full px-3 py-2.5 rounded-2xl text-[12.5px] leading-relaxed outline-none resize-none"
+          style={{ background: C.deep }}
+        />
+        <div className="flex items-center justify-between text-[11px]">
+          <span style={{ color: C.muted }}>本地已识别 <b>{selected.length}</b> 笔{unmatched.length ? `（跳过 ${unmatched.length} 段）` : ''}</span>
+          {him && raw.trim() && (
+            <button onClick={() => void runAi()} disabled={aiBusy} className="px-2.5 py-1 rounded-full disabled:opacity-50" style={{ background: C.accentSoft, color: C.accent }}>
+              {aiBusy ? 'AI 拆分中…' : '格式太乱？让 AI 帮我拆'}
+            </button>
+          )}
+        </div>
+        {aiErr && <div className="text-[11px]" style={{ color: C.danger }}>{aiErr}</div>}
+
+        <div className="flex-1 overflow-y-auto space-y-1.5 min-h-[40px] max-h-[38vh] no-scrollbar">
+          {items.map((it, idx) => {
+            const ci = (it.type === 'income' ? INCOME_CATS : CATS)[it.category] || { emoji: '📦', label: '其他' };
+            return (
+              <div key={it.key} className="flex items-center gap-2 p-2.5 rounded-xl border" style={{ borderColor: C.line, opacity: it.include ? 1 : 0.45 }}>
+                <input type="checkbox" checked={it.include} onChange={e => setItems(prev => prev.map((x, i) => i === idx ? { ...x, include: e.target.checked } : x))} />
+                <span className="text-[15px]">{ci.emoji}</span>
+                <div className="flex-1 min-w-0">
+                  <input value={it.note} onChange={e => setItems(prev => prev.map((x, i) => i === idx ? { ...x, note: e.target.value } : x))}
+                    className="w-full text-[12.5px] bg-transparent outline-none truncate" />
+                  <div className="text-[10px] flex gap-1.5" style={{ color: C.faint }}>
+                    <span>{it.dateStr.slice(5)}</span>
+                    <span>{ci.label}</span>
+                    {it.accountId && <span>· {accMap.get(it.accountId)?.name}</span>}
+                    {it.tag && <span>· #{it.tag}</span>}
+                  </div>
+                </div>
+                <button onClick={() => setItems(prev => prev.map((x, i) => i === idx ? { ...x, type: x.type === 'income' ? 'expense' : 'income' } : x))}
+                  className="text-[10.5px] px-1.5 py-0.5 rounded" style={{ background: it.type === 'income' ? C.incomeSoft : C.deep, color: it.type === 'income' ? C.income : C.ink }}>
+                  {it.type === 'income' ? '+' : '-'}
+                </button>
+                <input inputMode="decimal" value={it.amount} onChange={e => setItems(prev => prev.map((x, i) => i === idx ? { ...x, amount: Number(e.target.value.replace(/[^\d.]/g, '')) || 0 } : x))}
+                  className="w-16 text-right text-[13px] font-semibold tabular-nums bg-transparent outline-none" />
+              </div>
+            );
+          })}
+          {!items.length && (
+            <div className="text-center text-[11.5px] py-5" style={{ color: C.faint }}>支持「今天/昨天/前天/12月28日」、微信/支付宝/花呗/银行卡、标签词（刚需/冲动/报销）自动识别</div>
+          )}
+        </div>
+
+        <button disabled={!selected.length} onClick={() => void onCommit(selected)}
+          className="w-full py-3 rounded-2xl text-white text-[13.5px] font-semibold disabled:opacity-30"
+          style={{ background: C.ink }}>
+          一键入账（{selected.length} 笔）
+        </button>
+      </div>
+    </div>
+  );
+};
+
+/* ───────── 账户间转账 / 还款弹窗（不计收支） ───────── */
+const TransferSheet: React.FC<{
+  accounts: LedgerAccount[];
+  today: string;
+  onClose: () => void;
+  onSave: (tr: LedgerTransfer) => void;
+}> = ({ accounts, today, onClose, onSave }) => {
+  const [fromId, setFromId] = useState(accounts[0]?.id || '');
+  const [toId, setToId] = useState(accounts[1]?.id || accounts[0]?.id || '');
+  const [amount, setAmount] = useState('');
+  const [note, setNote] = useState('');
+  const [date, setDate] = useState(today);
+  const amt = roundMoney(Number(amount) || 0);
+  return (
+    <div className="absolute inset-0 z-50 flex items-end" style={{ background: 'rgba(0,0,0,0.3)' }} onClick={onClose}>
+      <div className="w-full rounded-t-3xl p-5 space-y-3" style={{ background: C.card, paddingBottom: 'calc(var(--safe-bottom, 0px) + 1.2rem)' }} onClick={e => e.stopPropagation()}>
+        <div className="text-[14px] font-semibold">账户间转账 / 还花呗（不计收支）</div>
+        <div className="grid grid-cols-2 gap-2">
+          <label className="text-[11px]" style={{ color: C.muted }}>从哪个账户转出
+            <select value={fromId} onChange={e => setFromId(e.target.value)} className="w-full mt-1 px-2.5 py-2 rounded-xl text-[12px]" style={{ background: C.deep, color: C.ink }}>
+              {accounts.map(a => <option key={a.id} value={a.id}>{a.emoji} {a.name}</option>)}
+            </select>
+          </label>
+          <label className="text-[11px]" style={{ color: C.muted }}>转入哪个账户
+            <select value={toId} onChange={e => setToId(e.target.value)} className="w-full mt-1 px-2.5 py-2 rounded-xl text-[12px]" style={{ background: C.deep, color: C.ink }}>
+              {accounts.map(a => <option key={a.id} value={a.id}>{a.emoji} {a.name}</option>)}
+            </select>
+          </label>
+        </div>
+        <input inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value.replace(/[^\d.]/g, ''))} placeholder="金额" className="w-full px-3 py-2.5 rounded-xl text-[15px] font-semibold outline-none" style={{ background: C.deep }} />
+        <div className="flex gap-2">
+          <input value={note} onChange={e => setNote(e.target.value)} placeholder="备注（例：还花呗 / 提现）" className="flex-1 px-3 py-2 rounded-xl text-[12px] outline-none" style={{ background: C.deep }} />
+          <input type="date" value={date} onChange={e => setDate(e.target.value || today)} className="px-2 py-2 rounded-xl text-[12px]" style={{ background: C.deep }} />
+        </div>
+        <button disabled={!amt || fromId === toId} onClick={() => onSave({ id: uid('tr'), fromAccountId: fromId, toAccountId: toId, amount: amt, note: note.trim() || undefined, dateStr: date, timestamp: Date.now() })}
+          className="w-full py-2.5 rounded-xl text-white text-[13.5px] font-semibold disabled:opacity-30" style={{ background: C.ink }}>
+          记录转账
+        </button>
+      </div>
+    </div>
+  );
+};
+
+/* ───────── 新增快记模板弹窗 ───────── */
+const TemplateSheet: React.FC<{
+  accounts: LedgerAccount[];
+  onClose: () => void;
+  onSave: (tpl: QuickTemplate) => void;
+}> = ({ accounts, onClose, onSave }) => {
+  const [label, setLabel] = useState('');
+  const [amount, setAmount] = useState('');
+  const [type, setType] = useState<'expense' | 'income'>('expense');
+  const [category, setCategory] = useState('food');
+  const [accountId, setAccountId] = useState(accounts[0]?.id || '');
+  const table = type === 'income' ? INCOME_CATS : CATS;
+  const amt = roundMoney(Number(amount) || 0);
+  return (
+    <div className="absolute inset-0 z-50 flex items-end" style={{ background: 'rgba(0,0,0,0.3)' }} onClick={onClose}>
+      <div className="w-full rounded-t-3xl p-5 space-y-3" style={{ background: C.card, paddingBottom: 'calc(var(--safe-bottom, 0px) + 1.2rem)' }} onClick={e => e.stopPropagation()}>
+        <div className="text-[14px] font-semibold">新增快记模板</div>
+        <div className="flex gap-1 p-1 rounded-full text-[12px] w-36" style={{ background: C.deep }}>
+          {(['expense', 'income'] as const).map(v => (
+            <button key={v} onClick={() => { setType(v); setCategory(v === 'income' ? 'salary' : 'food'); }} className="flex-1 py-1 rounded-full"
+              style={{ background: type === v ? C.card : 'transparent', fontWeight: type === v ? 600 : 400 }}>{v === 'income' ? '收入' : '支出'}</button>
+          ))}
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <input value={label} onChange={e => setLabel(e.target.value)} placeholder="名称（例：拿铁）" className="px-3 py-2 rounded-xl text-[13px] outline-none" style={{ background: C.deep }} />
+          <input inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value.replace(/[^\d.]/g, ''))} placeholder="金额" className="px-3 py-2 rounded-xl text-[13px] outline-none" style={{ background: C.deep }} />
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {Object.entries(table).map(([k, v]) => (
+            <button key={k} onClick={() => setCategory(k)} className="px-2.5 py-1 rounded-full text-[11px]" style={{ background: category === k ? C.ink : C.deep, color: category === k ? '#fff' : C.ink }}>{v.emoji} {v.label}</button>
+          ))}
+        </div>
+        <select value={accountId} onChange={e => setAccountId(e.target.value)} className="w-full px-3 py-2 rounded-xl text-[12px]" style={{ background: C.deep }}>
+          <option value="">不绑定账户</option>
+          {accounts.map(a => <option key={a.id} value={a.id}>{a.emoji} {a.name}</option>)}
+        </select>
+        <button disabled={!label.trim() || !amt} onClick={() => onSave({ id: uid('tpl'), label: label.trim().slice(0, 10), amount: amt, type, category, accountId: accountId || undefined, note: label.trim() })}
+          className="w-full py-2.5 rounded-xl text-white text-[13.5px] font-semibold disabled:opacity-30" style={{ background: C.ink }}>
+          保存快记
+        </button>
       </div>
     </div>
   );

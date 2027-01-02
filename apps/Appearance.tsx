@@ -1294,7 +1294,7 @@ const Appearance: React.FC = () => {
                             style={{
                                 background: !theme.wallpaper
                                     ? '#e2e8f0'
-                                    : (theme.wallpaper.startsWith('linear-gradient') || theme.wallpaper.startsWith('radial-gradient') || theme.wallpaper.startsWith('conic-gradient'))
+                                    : (theme.wallpaper?.startsWith('linear-gradient') || theme.wallpaper?.startsWith('radial-gradient') || theme.wallpaper?.startsWith('conic-gradient'))
                                         ? theme.wallpaper
                                         : `url("${theme.wallpaper}") center/cover`,
                             }}
@@ -1750,7 +1750,7 @@ const Appearance: React.FC = () => {
                                      <CustomIconImage value={customUrl} alt={`${app.name} 自定义图标`} preserveOutline={preserveOutline} />
                                   ) : (
                                      <div className={`w-full h-full ${app.color} flex items-center justify-center text-white`}>
-                                         <Icon className="w-8 h-8" />
+                                         {Icon ? <Icon className="w-8 h-8" /> : <span className="text-lg font-bold">{app.name.slice(0, 1)}</span>}
                                      </div>
                                  )}
                                  <div className="absolute inset-0 rounded-2xl bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">

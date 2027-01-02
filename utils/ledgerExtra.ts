@@ -51,12 +51,23 @@ export interface TxExtra {
   tag?: string;
 }
 
+export interface LedgerTransfer {
+  id: string;
+  fromAccountId: string;
+  toAccountId: string;
+  amount: number;
+  note?: string;
+  dateStr: string;
+  timestamp: number;
+}
+
 const LS_ACCOUNTS = 'sully_ledger_accounts_v1';
 const LS_TX_EXTRA = 'sully_ledger_tx_extra_v1';
 const LS_CAT_BUDGETS = 'sully_ledger_cat_budgets_v1';
 const LS_GOALS = 'sully_ledger_goals_v1';
 const LS_RECURRING = 'sully_ledger_recurring_v1';
 const LS_TEMPLATES = 'sully_ledger_templates_v1';
+const LS_TRANSFERS = 'sully_ledger_transfers_v1';
 
 export const LEDGER_TAGS = ['刚需', '开心', '报销', '冲动', '固定'] as const;
 
@@ -115,10 +126,25 @@ export const loadRecurring = (): RecurringBill[] => readJson<RecurringBill[]>(LS
 export const saveRecurring = (list: RecurringBill[]) => writeJson(LS_RECURRING, list);
 
 export const loadTemplates = (): QuickTemplate[] => {
-  const list = readJson<QuickTemplate[]>(LS_TEMPLATES, []);
-  return Array.isArray(list) && list.length ? list : DEFAULT_TEMPLATES;
+  try {
+    const raw = localStorage.getItem(LS_TEMPLATES);
+    // 只有从未初始化过（key 为 null）时才灌入默认模板；用户主动删光保存为 '[]' 时绝不再复活！
+    if (raw === null) return DEFAULT_TEMPLATES;
+    const list = JSON.parse(raw);
+    return Array.isArray(list) ? list : [];
+  } catch { return []; }
 };
 export const saveTemplates = (list: QuickTemplate[]) => writeJson(LS_TEMPLATES, list);
+export const resetDefaultTemplates = (): QuickTemplate[] => {
+  writeJson(LS_TEMPLATES, DEFAULT_TEMPLATES);
+  return DEFAULT_TEMPLATES;
+};
+
+export const loadTransfers = (): LedgerTransfer[] => {
+  const list = readJson<LedgerTransfer[]>(LS_TRANSFERS, []);
+  return Array.isArray(list) ? list : [];
+};
+export const saveTransfers = (list: LedgerTransfer[]) => writeJson(LS_TRANSFERS, list);
 
 /**
  * 安全算式求值（仅支持数字、小数点和 + -），不用 eval，方便记账时直接输 "18.5+6+3.5"
@@ -135,11 +161,12 @@ export function evalLedgerExpr(input: string): number | null {
   return Number.isFinite(val) && val > 0 && val <= Number.MAX_SAFE_INTEGER / 100 ? val : null;
 }
 
-/** 计算每个账户的当前实时余额 */
+/** 计算每个账户的当前实时余额（支持计入不计收支的账户间转账/还花呗） */
 export function computeAccountBalances(
   accounts: LedgerAccount[],
   txs: BankTransaction[],
   extras: Record<string, TxExtra>,
+  transfers: LedgerTransfer[] = [],
 ): { balances: Record<string, number>; assets: number; debt: number; net: number } {
   const balances: Record<string, number> = {};
   for (const a of accounts) balances[a.id] = roundMoney(a.initBalance || 0);
@@ -148,6 +175,10 @@ export function computeAccountBalances(
     if (!aid || !(aid in balances)) continue;
     const isExp = tx.type !== 'income';
     balances[aid] = roundMoney(balances[aid] + (isExp ? -tx.amount : tx.amount));
+  }
+  for (const tr of transfers) {
+    if (tr.fromAccountId in balances) balances[tr.fromAccountId] = roundMoney(balances[tr.fromAccountId] - tr.amount);
+    if (tr.toAccountId in balances) balances[tr.toAccountId] = roundMoney(balances[tr.toAccountId] + tr.amount);
   }
   let assets = 0;
   let debt = 0;
@@ -288,4 +319,145 @@ export function parseLedgerCsvImport(
     });
   }
   return { rows, sourceName };
+}
+
+export interface ParsedNaturalEntry {
+  key: string;
+  include: boolean;
+  type: 'expense' | 'income';
+  amount: number;
+  note: string;
+  category: string;
+  dateStr: string;
+  accountId?: string;
+  tag?: string;
+}
+
+const shiftDateKey = (baseDateKey: string, deltaDays: number): string => {
+  const [y, m, d] = baseDateKey.split('-').map(Number);
+  const dt = new Date(y, m - 1, d + deltaDays);
+  return `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+};
+
+const extractDateFromText = (text: string, fallbackDate: string): { dateStr: string; matched?: string } => {
+  if (text.includes('大前天')) return { dateStr: shiftDateKey(fallbackDate, -3), matched: '大前天' };
+  if (text.includes('前天')) return { dateStr: shiftDateKey(fallbackDate, -2), matched: '前天' };
+  if (text.includes('昨天') || text.includes('昨晚')) {
+    const m = text.includes('昨晚') ? '昨晚' : '昨天';
+    return { dateStr: shiftDateKey(fallbackDate, -1), matched: m };
+  }
+  if (text.includes('今天') || text.includes('今晚') || text.includes('早上') || text.includes('中午')) {
+    const m = text.match(/今天|今晚|早上|中午/)?.[0];
+    return { dateStr: fallbackDate, matched: m };
+  }
+  const full = text.match(/(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})[日号]?/);
+  if (full) {
+    return { dateStr: `${full[1]}-${pad2(Number(full[2]))}-${pad2(Number(full[3]))}`, matched: full[0] };
+  }
+  const md = text.match(/(^|[^\d])(\d{1,2})月(\d{1,2})[日号]?/);
+  if (md && Number(md[2]) >= 1 && Number(md[2]) <= 12 && Number(md[3]) >= 1 && Number(md[3]) <= 31) {
+    const y = fallbackDate.slice(0, 4);
+    return { dateStr: `${y}-${pad2(Number(md[2]))}-${pad2(Number(md[3]))}`, matched: md[0].slice(md[1].length) };
+  }
+  return { dateStr: fallbackDate };
+};
+
+const INCOME_HINT_RE = /工资|发薪|薪水|奖金|外快|兼职|稿费|接单|佣金|红包|退款|退货|报销|收款|收到|进账|收入|赚了|返现/;
+
+const matchAccountFromText = (text: string, accounts: LedgerAccount[]): { accountId?: string; matched?: string } => {
+  for (const a of accounts) {
+    const cleanName = a.name.replace(/\/.*$/, '').trim();
+    if (cleanName && text.includes(cleanName)) return { accountId: a.id, matched: cleanName };
+  }
+  if (/微信|wx/i.test(text)) return { accountId: accounts.find(a => a.id === 'acc_wechat' || a.name.includes('微信'))?.id, matched: text.match(/微信|wx/i)?.[0] };
+  if (/支付宝|zfb/i.test(text)) return { accountId: accounts.find(a => a.id === 'acc_alipay' || a.name.includes('支付宝'))?.id, matched: text.match(/支付宝|zfb/i)?.[0] };
+  if (/花呗|信用卡|信用/.test(text)) return { accountId: accounts.find(a => a.credit || a.name.includes('花呗'))?.id, matched: text.match(/花呗|信用卡|信用/)?.[0] };
+  if (/银行卡|储蓄卡|刷卡/.test(text)) return { accountId: accounts.find(a => a.id === 'acc_card' || a.name.includes('卡'))?.id, matched: text.match(/银行卡|储蓄卡|刷卡/)?.[0] };
+  if (/现金/.test(text)) return { accountId: accounts.find(a => a.id === 'acc_cash' || a.name.includes('现金'))?.id, matched: '现金' };
+  return {};
+};
+
+const matchTagFromText = (text: string): { tag?: string; matched?: string } => {
+  for (const t of LEDGER_TAGS) {
+    if (text.includes(t)) return { tag: t, matched: t };
+  }
+  return {};
+};
+
+/**
+ * 零 token 自然语言文本识账：
+ * 支持一次输入一段话或多行（例："今天早饭12，午饭外卖28.5支付宝，昨天吃火锅168 冲动"），
+ * 拆出日期、收支、金额、备注、分类、账户和标签。
+ */
+export function parseNaturalLedgerText(
+  rawText: string,
+  todayKey: string,
+  accounts: LedgerAccount[],
+  guessCategory: (note: string, income: boolean) => string,
+): { entries: ParsedNaturalEntry[]; unmatched: string[] } {
+  const chunks = String(rawText || '')
+    .split(/[\r\n，,；;。!！]+/)
+    .map(c => c.trim())
+    .filter(Boolean);
+
+  const entries: ParsedNaturalEntry[] = [];
+  const unmatched: string[] = [];
+  let rollingDate = todayKey;
+
+  chunks.forEach((chunk, idx) => {
+    const dateInfo = extractDateFromText(chunk, rollingDate);
+    // 继承句首出现的日期，例如："昨天吃火锅168，打车35" 第二句自动归到昨天
+    if (dateInfo.matched && /^(?:今天|今晚|昨天|昨晚|前天|大前天|\d{4}|\d{1,2}月)/.test(chunk)) {
+      rollingDate = dateInfo.dateStr;
+    }
+
+    // 把日期片段先遮掉，避免把 "12月28日" 里的数字误认成金额
+    let work = dateInfo.matched ? chunk.replace(dateInfo.matched, ' ') : chunk;
+    const accInfo = matchAccountFromText(work, accounts);
+    if (accInfo.matched) work = work.replace(accInfo.matched, ' ');
+    const tagInfo = matchTagFromText(work);
+    if (tagInfo.matched) work = work.replace(tagInfo.matched, ' ');
+
+    // 优先匹配带货币符号/单位的金额，其次取最后一个独立数字
+    const amtMatch =
+      work.match(/[¥￥]\s*(\d+(?:\.\d{1,2})?)/) ||
+      work.match(/(\d+(?:\.\d{1,2})?)\s*(?:元|块|块钱|rmb|cny|r)\b/i) ||
+      work.match(/(\d+(?:\.\d{1,2})?)(?=\s*(?:元|块|$|\s))/);
+    const numMatches = [...work.matchAll(/(\d+(?:\.\d{1,2})?)/g)];
+    const chosen = amtMatch || (numMatches.length ? numMatches[numMatches.length - 1] : null);
+    if (!chosen) {
+      unmatched.push(chunk);
+      return;
+    }
+    const amount = roundMoney(Number(chosen[1]));
+    if (!Number.isFinite(amount) || amount <= 0) {
+      unmatched.push(chunk);
+      return;
+    }
+
+    const noteRaw = work
+      .replace(chosen[0], ' ')
+      .replace(/(?:花了|花|付了|支付|用|买了|买|花了共|共计|一共|总共|消费|转账给|给了)/g, ' ')
+      .replace(/[：:·\-/（）()\[\]]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const isIncome = INCOME_HINT_RE.test(chunk);
+    const note = (noteRaw || chunk.replace(chosen[0], '').trim() || (isIncome ? '收入' : '支出')).slice(0, 60);
+    const category = guessCategory(`${note} ${chunk}`, isIncome);
+
+    entries.push({
+      key: `nl_${idx}_${Date.now().toString(36)}`,
+      include: true,
+      type: isIncome ? 'income' : 'expense',
+      amount,
+      note,
+      category,
+      dateStr: dateInfo.dateStr,
+      accountId: accInfo.accountId,
+      tag: tagInfo.tag,
+    });
+  });
+
+  return { entries, unmatched };
 }
