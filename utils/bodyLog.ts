@@ -8,7 +8,12 @@
  * 规则写死：他知道就行，不念数据、不当健康顾问、不说教。
  */
 import type { APIConfig, CharacterProfile } from '../types';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { safeFetchJson, extractContent } from './safeApi';
+
+const AppShellLocal = registerPlugin<{
+  localGet(options: { url: string; timeout?: number }): Promise<{ statusCode: number; body: string }>;
+}>('AppShell');
 import { describeImageWithVisionApi } from './visionApi';
 import { callAsChar } from './footnote';
 
@@ -105,36 +110,60 @@ export const isTermuxAutoSyncOn = (): boolean => read<boolean>(LS_TERMUX_AUTO, f
 export const setTermuxAutoSyncOn = (on: boolean) => write(LS_TERMUX_AUTO, on);
 export const getTermuxLastSyncAt = (): number => read<number>(LS_TERMUX_LAST, 0);
 
-/** 从 Termux 本地桥拉取小米手环 11 数据（含详细睡眠分期/心率/压力/步数/热量） */
+/** 从 Termux 本地桥拉取小米手环 11 数据（含详细睡眠分期/心率/压力/步数/热量）
+ *  在 APK 里优先走原生 AppShell.localGet（绕开 WebView 对 127.0.0.1 的 Mixed Content/CORS 拦截）。 */
 export async function syncFromTermuxBridge(opts: { forceSync?: boolean; days?: number } = {}): Promise<{ count: number; updatedAt: number }> {
   const base = getTermuxBridgeUrl();
   const path = opts.forceSync ? `/sync?days=${opts.days || 7}` : `/today?days=${opts.days || 7}`;
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), opts.forceSync ? 45000 : 6000);
-  try {
-    const res = await fetch(`${base}${path}`, { signal: ctrl.signal });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const j = await res.json();
-    const list: any[] = Array.isArray(j?.days) ? j.days : [];
-    let count = 0;
-    for (const d of list) {
-      if (!d?.date || !/^\d{4}-\d{2}-\d{2}$/.test(String(d.date))) continue;
-      const patch: Partial<BodyDay> = {};
-      for (const f of FIELDS) {
-        const v = d[f];
-        if (v !== undefined && v !== null && v !== '') (patch as any)[f] = v;
-      }
-      if (Object.keys(patch).length > 0) {
-        upsertBodyDay(String(d.date), patch);
-        count++;
+  const targetUrl = `${base}${path}`;
+  const timeoutMs = opts.forceSync ? 45000 : 8000;
+
+  let j: any = null;
+  let usedNative = false;
+  if (Capacitor.isNativePlatform() && /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\//i.test(targetUrl)) {
+    try {
+      const resp = await AppShellLocal.localGet({ url: targetUrl, timeout: timeoutMs });
+      if (resp.statusCode >= 400) throw new Error(`HTTP ${resp.statusCode}`);
+      j = JSON.parse(resp.body || '{}');
+      usedNative = true;
+    } catch (e: any) {
+      const msg = String(e?.message || e || '');
+      // 旧版 APK 还没有 localGet 方法，回落到 fetch
+      if (!/not implemented|unimplemented|method.*not found/i.test(msg)) {
+        throw new Error(`本机原生连接失败：${msg}`);
       }
     }
-    const now = Date.now();
-    write(LS_TERMUX_LAST, now);
-    return { count, updatedAt: now };
-  } finally {
-    clearTimeout(timer);
   }
+
+  if (!usedNative) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch(targetUrl, { signal: ctrl.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      j = await res.json();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const list: any[] = Array.isArray(j?.days) ? j.days : [];
+  let count = 0;
+  for (const d of list) {
+    if (!d?.date || !/^\d{4}-\d{2}-\d{2}$/.test(String(d.date))) continue;
+    const patch: Partial<BodyDay> = {};
+    for (const f of FIELDS) {
+      const v = d[f];
+      if (v !== undefined && v !== null && v !== '') (patch as any)[f] = v;
+    }
+    if (Object.keys(patch).length > 0) {
+      upsertBodyDay(String(d.date), patch);
+      count++;
+    }
+  }
+  const now = Date.now();
+  write(LS_TERMUX_LAST, now);
+  return { count, updatedAt: now };
 }
 
 /* ───────── 文字 ───────── */

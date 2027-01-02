@@ -226,6 +226,76 @@ public class AppShellPlugin extends Plugin {
         }).start();
     }
 
+    /**
+     * 仅限本机回环地址的只读 GET（给手机 Termux 里的小米手环桥 127.0.0.1:8765 用）：
+     * 彻底绕开 Android WebView 对 https → http://127.0.0.1 的 Mixed Content / CORS 拦截。
+     * 安全限制：只允许 http://127.0.0.1 或 http://localhost + GET + 不跟随跳转 + 2MB 上限。
+     */
+    @PluginMethod
+    public void localGet(PluginCall call) {
+        final String urlStr = call.getString("url", "");
+        final int rawTimeout = call.getInt("timeout", 15000);
+        final int timeoutMs = Math.min(Math.max(rawTimeout, 1000), 60000);
+
+        if (urlStr == null || !isAllowedLoopbackHttpUrl(urlStr)) {
+            call.reject("only loopback http url allowed");
+            return;
+        }
+
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(urlStr);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(timeoutMs);
+                conn.setReadTimeout(timeoutMs);
+                conn.setRequestMethod("GET");
+
+                int code = conn.getResponseCode();
+                InputStream is = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                String respBody = "";
+                if (is != null) {
+                    try (InputStream in = is; ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+                        byte[] buf = new byte[8192];
+                        int n;
+                        int total = 0;
+                        final int maxBytes = 2 * 1024 * 1024;
+                        while ((n = in.read(buf)) != -1) {
+                            total += n;
+                            if (total > maxBytes) {
+                                call.reject("response too large");
+                                return;
+                            }
+                            baos.write(buf, 0, n);
+                        }
+                        respBody = baos.toString(StandardCharsets.UTF_8.name());
+                    }
+                }
+                JSObject result = new JSObject();
+                result.put("statusCode", code);
+                result.put("body", respBody);
+                call.resolve(result);
+            } catch (Exception e) {
+                call.reject(e.getMessage() != null ? e.getMessage() : "local request failed");
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }).start();
+    }
+
+    private static boolean isAllowedLoopbackHttpUrl(String raw) {
+        try {
+            URL u = new URL(raw);
+            String scheme = u.getProtocol().toLowerCase(Locale.ROOT);
+            if (!scheme.equals("http")) return false;
+            String host = u.getHost().toLowerCase(Locale.ROOT);
+            return host.equals("127.0.0.1") || host.equals("localhost");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private static boolean isAllowedPublicHttpUrl(String raw) {
         try {
             URL u = new URL(raw);
