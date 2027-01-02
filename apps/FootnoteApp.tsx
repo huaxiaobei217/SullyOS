@@ -28,6 +28,7 @@ import TokenImg from '../components/os/TokenImg';
 import { useMusic } from '../context/MusicContext';
 import { searchSongs, type SearchSource } from '../utils/music/search';
 import { getUserPlaylistsFull } from '../utils/charSongPicks';
+import { loadPlaylists, savePlaylists, createPlaylist } from '../utils/music/lxList';
 
 const T = {
   ink: '#2f3442', soft: '#6f6a62', line: '#e4dccd', bg: '#f3eee6', candle: '#b9875a', candleSoft: '#f1e2cf',
@@ -702,30 +703,98 @@ const RadioTab: React.FC<{ char: any; apiConfig: any; pieces: RadioPiece[]; onEr
     if (charPickingBgm || presetBusy) return;
     setCharPickingBgm(true); setCharBgmNote(''); setPresetMsg('');
     try {
+      const HIST_KEY = 'sully_sleep_bgm_history_v1';
+      let recentPicked: string[] = [];
+      try { recentPicked = JSON.parse(localStorage.getItem(HIST_KEY) || '[]'); } catch { recentPicked = []; }
+
+      // 把她音乐 App 里的真实歌单（歌单名 + 抽样歌名）和角色自己的音乐喜好一起给诺亚看
       const plHint = userPlaylists.length
-        ? `\n她音乐 App 里已有的歌单：${userPlaylists.map(p => `「${p.name}」`).join('、')}。`
+        ? `\n她音乐 App 里已有的歌单（你可以顺手挑里面合适的歌，也可以加新歌）：\n${userPlaylists.slice(0, 8).map(p => `- 《${p.name}》（共${p.songs.length}首，含：${p.songs.slice(0, 5).map(s => `${s.name}${s.artists ? `-${s.artists}` : ''}`).join('、')}）`).join('\n')}`
         : '';
+      const hisTaste = char.musicProfile?.playlists?.length
+        ? `\n你平时自己的歌单里常听：${char.musicProfile.playlists.slice(0, 3).map(pl => (pl.songs || []).slice(0, 4).map(s => s.name).join('、')).filter(Boolean).join('；')}`
+        : '';
+      const bannedBlock = recentPicked.length
+        ? `\n最近已经放过、这次不要重复的歌：${recentPicked.slice(0, 18).join('、')}。`
+        : '';
+
       const { text } = await callAsChar(
         char,
         apiConfig,
-        `现在是睡前，{{user}} 让你决定今晚电台哄睡时的背景伴奏（纯音乐 / 钢琴 / 安静轻音乐，或选她已有的合适歌单），她只管闭眼听。${plHint}
-请只输出一行 JSON：{"query":"适合在音乐软件搜索的纯音乐/钢琴关键词或具体曲名（如 德彪西 月光 / 坂本龙一 merry christmas mr lawrence / 雨声 钢琴 纯音乐）","reason":"你对她说的一句话理由，自然温柔不油腻，25字内"}`,
-        '挑一首或一组适合今晚陪我睡觉的背景伴奏吧。',
-        '电台·选陪睡BGM',
-        400,
+        `现在是睡前，{{user}} 让你替她编一份今晚电台哄睡时的背景伴奏歌单（定时通常 ${sleepMins} 分钟以上，一首肯定不够），她只管闭眼听。${plHint}${hisTaste}${bannedBlock}
+
+选曲要求：
+1. **贴合你的人设审美与今晚气氛**，偏舒缓、安静、适合睡前听的纯音乐 / 钢琴 / 室内乐 / 轻爵士 / 氛围音 / 极柔器乐（尽量不抢人声）。
+2. **禁止 AI 烂大街默认款**：不要再推《夜的钢琴曲》《卡农》《梦中的婚礼》《River Flows in You》《Kiss The Rain》《天空之城》《风居住的街道》这些每次都被 AI 复读的曲子！去挑冷门一点、有真实音乐品味、或者从她已有歌单里翻出真正合今晚氛围的慢曲。
+3. **挑 5～7 首不同曲子**，总时长足以撑过 ${Math.max(15, sleepMins)} 分钟。
+4. **由你自己给这份歌单起个名字**（像你随手写的便签，自然、有画面感，别叫「诺亚挑的」或「哄睡歌单」这么干巴巴）。
+
+请只输出一行 JSON，不要任何多余文字：
+{"title":"你自己起的歌单名(12字内)","tracks":["曲名 音乐人","曲名 音乐人","...共5到7首"],"reason":"一句话说说为什么今晚挑这几首（30字内，别端着）"}`,
+        `帮我挑一份能听够 ${Math.max(15, sleepMins)} 分钟的今晚睡前伴奏歌单吧。`,
+        '电台·编睡前歌单',
+        700,
       );
       const m = text.replace(/```(?:json)?/gi, '').match(/\{[\s\S]*\}/);
-      let query = '雨声 钢琴 纯音乐';
+      let title = '';
+      let tracks: string[] = [];
       let reason = '';
       if (m) {
         try {
           const j = JSON.parse(m[0]);
-          if (j?.query) query = String(j.query).trim().slice(0, 60);
+          if (j?.title) title = String(j.title).trim().slice(0, 20);
+          if (Array.isArray(j?.tracks)) tracks = j.tracks.map((x: any) => String(x || '').trim()).filter(Boolean).slice(0, 8);
           if (j?.reason) reason = String(j.reason).trim().slice(0, 80);
-        } catch { /* fallback */ }
+        } catch { /* fallback below */ }
       }
-      setCharBgmNote(`${char.name} 选了「${query}」${reason ? `：${reason}` : ''}`);
-      await playPureMusicPreset('__char__', query);
+      if (!tracks.length) tracks = ['Nuvole Bianche Ludovico Einaudi', 'Clair de Lune Debussy', 'Gymnopédie No.1 Erik Satie', 'On the Nature of Daylight Max Richter', 'Avril 14th Aphex Twin'];
+      if (!title) title = `今晚的慢曲 · ${new Date().getMonth() + 1}.${new Date().getDate()}`;
+
+      setCharBgmNote(`${char.name} 正在为「${title}」搜歌（${tracks.length} 首）…`);
+
+      // 逐首在她的真实歌单/音源里匹配（先查她自己歌单里已有的，再搜线上音源）
+      const localPool = userPlaylists.flatMap(p => p.songs);
+      const sources: SearchSource[] = ['wy', 'kw', 'kg'];
+      const resolved: any[] = [];
+      for (const t of tracks) {
+        const keyLower = t.toLowerCase().replace(/\s+/g, '');
+        const localHit = localPool.find(s => {
+          const n = String(s.name || '').toLowerCase().replace(/\s+/g, '');
+          return n && (keyLower.includes(n) || n.includes(keyLower.slice(0, Math.min(4, keyLower.length))));
+        });
+        if (localHit && !resolved.some(x => x.id === localHit.id)) {
+          resolved.push({ ...localHit });
+          continue;
+        }
+        let found: any = null;
+        for (const src of sources) {
+          try {
+            const list = await searchSongs(src, t, 1, music.cfg);
+            if (list?.length) { found = list[0]; break; }
+          } catch { /* try next */ }
+        }
+        if (found && !resolved.some(x => x.id === found.id)) resolved.push(found);
+      }
+      if (!resolved.length) throw new Error('当前音源没搜到他挑的这几首，换一次试试');
+
+      // 记入历史去重表，下次不再复读
+      try {
+        const names = resolved.map(s => s.name).filter(Boolean);
+        localStorage.setItem(HIST_KEY, JSON.stringify([...names, ...recentPicked.filter(x => !names.includes(x))].slice(0, 30)));
+      } catch { /* ignore */ }
+
+      // 用他自己起的名字存进「音乐 App」歌单里，直接起播并同步定时器
+      try {
+        const created = createPlaylist(title);
+        const all = loadPlaylists().map(p => p.id === created.id ? { ...p, songs: resolved, origin: `${char.name}的睡前编选`, updatedAt: Date.now() } : p);
+        savePlaylists(all);
+      } catch { /* 存歌单失败也不影响直接播 */ }
+
+      await music.playSong(resolved[0], { alsoSetQueue: true, replaceQueue: resolved, startIdx: 0 });
+      music.setSleepTimer(sleepMins);
+      startedMusicBySleepRef.current = true;
+      setPresetMsg(`已建歌单《${title}》（${resolved.length} 首）`);
+      setCharBgmNote(`《${title}》（${resolved.length} 首）${reason ? `— ${reason}` : ''}\n${resolved.map(s => s.name).join(' / ')}`);
     } catch (e: any) {
       setCharBgmNote(`没选成功：${e?.message || e}`);
     } finally {
